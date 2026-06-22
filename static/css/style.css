@@ -1,0 +1,659 @@
+/*
+ * Mobile-first responsive stylesheet for the Pantry Inventory Tracker.
+ *
+ * Design priorities:
+ * 1. Usable on a phone held in one hand (large tap targets, no tiny buttons)
+ * 2. Readable in a bright warehouse/pantry (high contrast, bold key numbers)
+ * 3. Fast to navigate (minimal scrolling for common tasks)
+ *
+ * No CSS framework — the app is simple enough that rolling our own avoids
+ * 200KB of unused Bootstrap styles and makes the CSS easy to understand.
+ */
+
+/* --- Reset & base --- */
+
+*, *::before, *::after {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+}
+
+body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 16px;
+    line-height: 1.5;
+    color: #333;
+    background: #f5f5f5;
+}
+
+a {
+    color: #2563eb;
+    text-decoration: none;
+}
+
+a:hover {
+    text-decoration: underline;
+}
+
+/* --- Layout --- */
+
+.container {
+    max-width: 960px;
+    margin: 0 auto;
+    padding: 1rem;
+}
+
+.section {
+    background: white;
+    border-radius: 8px;
+    padding: 1.25rem;
+    margin-bottom: 1rem;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+}
+
+/* --- Navigation ---
+ * Sticky top bar with hamburger menu on mobile. The nav uses flexbox
+ * so items wrap naturally on small screens without media queries.
+ */
+
+.navbar {
+    background: #1e40af;
+    color: white;
+    padding: 0.75rem 1rem;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    position: sticky;
+    top: 0;
+    z-index: 100;
+}
+
+.nav-brand a {
+    color: white;
+    font-weight: bold;
+    font-size: 1.1rem;
+    text-decoration: none;
+}
+
+.nav-links {
+    display: none;
+    width: 100%;
+    flex-direction: column;
+    gap: 0.25rem;
+    margin-top: 0.5rem;
+}
+
+.nav-links.open {
+    display: flex;
+}
+
+.nav-links a {
+    color: rgba(255,255,255,0.9);
+    padding: 0.5rem 0;
+    display: block;
+}
+
+.nav-links a:hover {
+    color: white;
+    text-decoration: none;
+}
+
+.logout-link {
+    color: rgba(255,255,255,0.7) !important;
+}
+
+.nav-toggle {
+    background: none;
+    border: none;
+    color: white;
+    font-size: 1.5rem;
+    cursor: pointer;
+    margin-left: auto;
+    padding: 0.25rem;
+}
+
+/* Desktop nav: show all links inline, hide hamburger. */
+@media (min-width: 768px) {
+    .nav-links {
+        display: flex;
+        flex-direction: row;
+        width: auto;
+        margin-top: 0;
+        margin-left: auto;
+        gap: 1rem;
+    }
+
+    .nav-toggle {
+        display: none;
+    }
+}
+
+/* --- Page headers --- */
+
+.page-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin-bottom: 1rem;
+}
+
+.page-header h1 {
+    font-size: 1.5rem;
+}
+
+.header-actions {
+    display: flex;
+    gap: 0.5rem;
+}
+
+/* --- Buttons ---
+ * All buttons have a minimum height of 44px (Apple's recommended tap target).
+ * Padding is generous so they're easy to hit with a thumb.
+ */
+
+.btn {
+    display: inline-block;
+    padding: 0.6rem 1.2rem;
+    border: none;
+    border-radius: 6px;
+    font-size: 1rem;
+    font-weight: 500;
+    cursor: pointer;
+    text-align: center;
+    text-decoration: none;
+    min-height: 44px;
+    line-height: 1.4;
+    transition: background-color 0.15s;
+}
+
+.btn-primary {
+    background: #2563eb;
+    color: white;
+}
+
+.btn-primary:hover {
+    background: #1d4ed8;
+    text-decoration: none;
+}
+
+.btn-secondary {
+    background: #e5e7eb;
+    color: #374151;
+}
+
+.btn-secondary:hover {
+    background: #d1d5db;
+    text-decoration: none;
+}
+
+.btn-danger {
+    background: #ef4444;
+    color: white;
+}
+
+.btn-danger:hover {
+    background: #dc2626;
+    text-decoration: none;
+}
+
+.btn-full {
+    width: 100%;
+    display: block;
+}
+
+.btn-sm {
+    padding: 0.35rem 0.75rem;
+    font-size: 0.875rem;
+    min-height: 36px;
+}
+
+/* --- Forms ---
+ * Inputs are sized for touch — tall enough to tap without precision,
+ * with enough padding that text doesn't feel cramped.
+ */
+
+.form-group {
+    margin-bottom: 1rem;
+}
+
+.form-group label {
+    display: block;
+    font-weight: 600;
+    margin-bottom: 0.25rem;
+    font-size: 0.9rem;
+}
+
+.form-group input,
+.form-group select,
+.form-group textarea {
+    width: 100%;
+    padding: 0.6rem 0.75rem;
+    border: 1px solid #d1d5db;
+    border-radius: 6px;
+    font-size: 1rem;
+    min-height: 44px;
+    background: white;
+}
+
+.form-group input:focus,
+.form-group select:focus {
+    outline: none;
+    border-color: #2563eb;
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15);
+}
+
+.form-row {
+    display: flex;
+    gap: 0.75rem;
+    align-items: flex-end;
+    flex-wrap: wrap;
+}
+
+.form-row .form-group {
+    flex: 1;
+    min-width: 120px;
+}
+
+.form-actions {
+    display: flex;
+    gap: 0.75rem;
+    margin-top: 1rem;
+}
+
+/* --- Login page ---
+ * Centered on screen with a large PIN input. The numeric keypad
+ * (triggered by inputmode="numeric") makes entry fast.
+ */
+
+.login-container {
+    max-width: 360px;
+    margin: 3rem auto;
+    text-align: center;
+    background: white;
+    padding: 2rem;
+    border-radius: 12px;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.12);
+}
+
+.login-container h1 {
+    font-size: 1.75rem;
+    margin-bottom: 0.25rem;
+}
+
+.login-subtitle {
+    color: #6b7280;
+    margin-bottom: 1.5rem;
+}
+
+.pin-input {
+    text-align: center;
+    font-size: 1.5rem;
+    letter-spacing: 0.5em;
+    padding: 0.75rem;
+}
+
+/* --- Flash messages ---
+ * Colour-coded alerts that appear once after a form submission.
+ * Dismissible via the X button.
+ */
+
+.flash-messages {
+    margin-bottom: 1rem;
+}
+
+.flash {
+    padding: 0.75rem 1rem;
+    border-radius: 6px;
+    margin-bottom: 0.5rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 0.5rem;
+}
+
+.flash-success {
+    background: #ecfdf5;
+    color: #065f46;
+    border: 1px solid #a7f3d0;
+}
+
+.flash-warning {
+    background: #fffbeb;
+    color: #92400e;
+    border: 1px solid #fde68a;
+}
+
+.flash-danger {
+    background: #fef2f2;
+    color: #991b1b;
+    border: 1px solid #fecaca;
+}
+
+.flash-info {
+    background: #eff6ff;
+    color: #1e40af;
+    border: 1px solid #bfdbfe;
+}
+
+.flash-close {
+    background: none;
+    border: none;
+    font-size: 1.25rem;
+    cursor: pointer;
+    color: inherit;
+    opacity: 0.7;
+    flex-shrink: 0;
+}
+
+/* --- Item cards (inventory list) ---
+ * Card layout rather than a table because cards work better on narrow
+ * phone screens — each item gets its own block with tap-friendly buttons.
+ */
+
+.item-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+}
+
+.item-card {
+    background: white;
+    border-radius: 8px;
+    padding: 1rem;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+}
+
+.item-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 0.5rem;
+    margin-bottom: 0.5rem;
+}
+
+.item-name {
+    font-size: 1.1rem;
+    word-break: break-word;
+}
+
+.item-details {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1.5rem;
+    margin-bottom: 0.75rem;
+    font-size: 0.9rem;
+    color: #6b7280;
+}
+
+.item-qty {
+    font-size: 1rem;
+    color: #333;
+}
+
+/* Visual warning when stock is low or negative. Red catches the eye
+ * in a busy pantry so staff notice before they run out. */
+.qty-warning {
+    color: #dc2626;
+    font-weight: bold;
+}
+
+.qty-low {
+    color: #d97706;
+    font-weight: bold;
+}
+
+.item-actions {
+    display: flex;
+    gap: 0.5rem;
+}
+
+/* --- Badges (source labels) ---
+ * Colour-coded pills: blue for Purchased, green for Second Harvest.
+ * These appear on item cards, table rows, and detail views so the
+ * source is always visible at a glance.
+ */
+
+.badge {
+    display: inline-block;
+    padding: 0.2rem 0.6rem;
+    border-radius: 12px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.badge-purchased {
+    background: #dbeafe;
+    color: #1e40af;
+}
+
+.badge-harvest {
+    background: #dcfce7;
+    color: #166534;
+}
+
+.badge-volunteer {
+    background: #e0e7ff;
+    color: #3730a3;
+}
+
+.badge-admin {
+    background: #fef3c7;
+    color: #92400e;
+}
+
+/* --- Search bar --- */
+
+.search-bar {
+    margin-bottom: 1rem;
+}
+
+.search-bar input {
+    width: 100%;
+    padding: 0.6rem 0.75rem;
+    border: 1px solid #d1d5db;
+    border-radius: 6px;
+    font-size: 1rem;
+    min-height: 44px;
+}
+
+/* --- Data tables ---
+ * Used for distributions and reports. Wrapped in .table-responsive so
+ * they scroll horizontally on narrow screens instead of breaking layout.
+ */
+
+.table-responsive {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+}
+
+.data-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.9rem;
+}
+
+.data-table th,
+.data-table td {
+    padding: 0.6rem 0.75rem;
+    text-align: left;
+    border-bottom: 1px solid #e5e7eb;
+}
+
+.data-table th {
+    background: #f9fafb;
+    font-weight: 600;
+    position: sticky;
+    top: 0;
+}
+
+.data-table tr:hover {
+    background: #f9fafb;
+}
+
+/* --- Scanner page --- */
+
+#scanner-container {
+    background: black;
+    border-radius: 8px;
+    overflow: hidden;
+    margin-bottom: 1rem;
+}
+
+.scan-status {
+    background: white;
+    padding: 1rem;
+    border-radius: 8px;
+    margin-bottom: 1rem;
+    text-align: center;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+}
+
+.scan-status .error {
+    color: #dc2626;
+}
+
+.scan-results {
+    margin-bottom: 1rem;
+}
+
+.result-card {
+    background: white;
+    border-radius: 8px;
+    padding: 1rem;
+    margin-bottom: 0.75rem;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+}
+
+.manual-entry-section {
+    background: white;
+    border-radius: 8px;
+    padding: 1.25rem;
+    margin-top: 1rem;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+}
+
+.manual-entry-section .form-group {
+    display: flex;
+    gap: 0.5rem;
+    align-items: flex-end;
+}
+
+.manual-entry-section .form-group input {
+    flex: 1;
+}
+
+/* --- Reports page --- */
+
+.summary-cards {
+    display: flex;
+    gap: 1rem;
+    flex-wrap: wrap;
+    margin-bottom: 1rem;
+}
+
+.summary-card {
+    flex: 1;
+    min-width: 200px;
+    background: #f9fafb;
+    border-radius: 8px;
+    padding: 1rem;
+    border: 1px solid #e5e7eb;
+}
+
+.summary-card h3 {
+    margin-bottom: 0.5rem;
+}
+
+.summary-stat {
+    margin-bottom: 0.25rem;
+}
+
+.stat-value {
+    font-size: 1.25rem;
+    font-weight: bold;
+    display: block;
+}
+
+.stat-label {
+    font-size: 0.8rem;
+    color: #6b7280;
+}
+
+.export-section {
+    margin-top: 1rem;
+}
+
+.quick-dates {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
+.date-picker-form .form-row {
+    align-items: flex-end;
+}
+
+/* --- Admin page --- */
+
+.action-cell {
+    display: flex;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    align-items: center;
+}
+
+.inline-form {
+    display: inline-flex;
+    gap: 0.35rem;
+    align-items: center;
+    flex-wrap: wrap;
+}
+
+.input-sm {
+    padding: 0.3rem 0.5rem;
+    font-size: 0.85rem;
+    border: 1px solid #d1d5db;
+    border-radius: 4px;
+    min-height: 36px;
+    width: 100px;
+}
+
+/* --- Empty state --- */
+
+.empty-state {
+    text-align: center;
+    padding: 3rem 1rem;
+    color: #6b7280;
+}
+
+.empty-state p {
+    margin-bottom: 0.5rem;
+}
+
+/* --- Error page --- */
+
+.error-page {
+    text-align: center;
+    padding: 3rem 1rem;
+}
+
+.error-page h1 {
+    font-size: 4rem;
+    color: #d1d5db;
+}
+
+.error-page p {
+    margin: 1rem 0;
+    color: #6b7280;
+}
+
+/* --- Help text --- */
+
+.help-text {
+    font-size: 0.85rem;
+    color: #6b7280;
+    line-height: 1.6;
+}

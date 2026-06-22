@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}Edit Item — Pantry Tracker{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <h1>Edit Item</h1>
+</div>
+
+<div class="section">
+    <form method="POST">
+        <div class="form-group">
+            <label for="name">Item Name: *</label>
+            <input type="text" id="name" name="name" value="{{ item.name }}" required>
+        </div>
+
+        <div class="form-group">
+            <label for="barcode">Barcode:</label>
+            <input type="text" id="barcode" name="barcode"
+                   value="{{ item.barcode or '' }}"
+                   inputmode="numeric">
+        </div>
+
+        <div class="form-group">
+            <label for="quantity">Quantity: *</label>
+            <input type="number" id="quantity" name="quantity"
+                   value="{{ item.quantity }}" inputmode="numeric" required>
+        </div>
+
+        <div class="form-group">
+            <label for="weight_per_unit">Weight per Unit (oz):</label>
+            <input type="number" id="weight_per_unit" name="weight_per_unit"
+                   step="0.1" min="0"
+                   value="{{ item.weight_per_unit or '' }}"
+                   inputmode="decimal">
+        </div>
+
+        <div class="form-group">
+            <label for="source">Source: *</label>
+            <select id="source" name="source" required>
+                <option value="Purchased" {% if item.source == 'Purchased' %}selected{% endif %}>Purchased</option>
+                <option value="Second Harvest" {% if item.source == 'Second Harvest' %}selected{% endif %}>Second Harvest</option>
+            </select>
+        </div>
+
+        <div class="form-actions">
+            <button type="submit" class="btn btn-primary">Save Changes</button>
+            <a href="{{ url_for('index') }}" class="btn btn-secondary">Cancel</a>
+        </div>
+    </form>
+</div>
+{% endblock %}

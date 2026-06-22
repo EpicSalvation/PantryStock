@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <!--
+        viewport meta is critical: without it, mobile browsers render the page
+        at desktop width and the volunteer has to pinch-zoom on every action.
+    -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <!--
+        Content-Security-Policy: restricts where scripts/styles can load from.
+        'self' = same origin only. The unpkg.com CDN is allowed for html5-qrcode.
+        'unsafe-inline' is needed for the inline <style> blocks in templates;
+        ideally we'd move those to external CSS and use nonces, but for a
+        pantry-scale app the complexity tradeoff isn't worth it.
+    -->
+    <meta http-equiv="Content-Security-Policy"
+          content="default-src 'self'; script-src 'self' https://unpkg.com 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://world.openfoodfacts.org">
+
+    <title>{% block title %}Pantry Inventory{% endblock %}</title>
+
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    {% block head %}{% endblock %}
+</head>
+<body>
+    <!--
+        Navigation bar. Visible on all authenticated pages. Kept minimal for
+        phone screens — just the core actions a volunteer needs during a shift.
+    -->
+    {% if session.get('authenticated') %}
+    <nav class="navbar">
+        <div class="nav-brand">
+            <a href="{{ url_for('index') }}">Pantry Tracker</a>
+        </div>
+        <div class="nav-links">
+            <a href="{{ url_for('index') }}">Inventory</a>
+            <a href="{{ url_for('scan') }}">Scan</a>
+            <a href="{{ url_for('receive') }}">Receive</a>
+            <a href="{{ url_for('distribute') }}">Distribute</a>
+            <a href="{{ url_for('reports') }}">Reports</a>
+            {% if session.get('role') == 'admin' %}
+            <a href="{{ url_for('admin_pins') }}">Admin</a>
+            {% endif %}
+            <a href="{{ url_for('logout') }}" class="logout-link">Logout</a>
+        </div>
+        <!-- Hamburger menu for mobile — toggles nav-links visibility via JS -->
+        <button class="nav-toggle" aria-label="Toggle navigation" onclick="document.querySelector('.nav-links').classList.toggle('open')">
+            &#9776;
+        </button>
+    </nav>
+    {% endif %}
+
+    <main class="container">
+        <!--
+            Flash messages: Flask's flash() system puts one-time messages into
+            the session. We render them here once, then they're gone on the next
+            request. Categories map to CSS classes for colour coding.
+        -->
+        {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+        <div class="flash-messages">
+            {% for category, message in messages %}
+            <div class="flash flash-{{ category }}">
+                {{ message }}
+                <button class="flash-close" onclick="this.parentElement.remove()">&times;</button>
+            </div>
+            {% endfor %}
+        </div>
+        {% endif %}
+        {% endwith %}
+
+        {% block content %}{% endblock %}
+    </main>
+
+    {% block scripts %}{% endblock %}
+</body>
+</html>

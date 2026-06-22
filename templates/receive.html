@@ -1,0 +1,127 @@
+{% extends "base.html" %}
+{% block title %}Receive Stock — Pantry Tracker{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <h1>Receive Stock</h1>
+</div>
+
+{% if barcode and existing_items %}
+<!--
+    Scanned barcode matched existing item(s). Show them with "add quantity"
+    forms. A barcode can match up to 2 items if it exists under both
+    "Purchased" and "Second Harvest" sources.
+-->
+<div class="section">
+    <h2>Barcode: {{ barcode }}</h2>
+    <p>This barcode is already in inventory. Add received quantity to an existing item:</p>
+
+    {% for item in existing_items %}
+    <div class="result-card">
+        <h3>{{ item.name }}
+            <span class="badge badge-{{ 'purchased' if item.source == 'Purchased' else 'harvest' }}">
+                {{ item.source }}
+            </span>
+        </h3>
+        <p>Current quantity: <strong>{{ item.quantity }}</strong></p>
+
+        <form method="POST">
+            <input type="hidden" name="action" value="add_to_existing">
+            <input type="hidden" name="item_id" value="{{ item.id }}">
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="quantity-{{ item.id }}">Quantity to add:</label>
+                    <input type="number" id="quantity-{{ item.id }}" name="quantity"
+                           min="1" value="1" inputmode="numeric" required>
+                </div>
+                <button type="submit" class="btn btn-primary">Add Stock</button>
+            </div>
+        </form>
+    </div>
+    {% endfor %}
+
+    <!--
+        Even though the barcode exists, the volunteer might want to create a
+        new record under a different source (e.g., same product just arrived
+        from Second Harvest and they only had a "Purchased" record before).
+    -->
+    <hr>
+    <h3>Or create a new item with this barcode:</h3>
+</div>
+{% endif %}
+
+<!--
+    New item creation form. Used for:
+    - New barcodes (pre-filled with barcode and maybe product name from OFF)
+    - Manual entry (no barcode — volunteer types everything)
+-->
+<div class="section">
+    {% if not (barcode and existing_items) %}
+    <h2>{% if barcode %}New Barcode: {{ barcode }}{% else %}Add Item Manually{% endif %}</h2>
+    {% endif %}
+
+    <form method="POST">
+        <input type="hidden" name="action" value="create_new">
+
+        <div class="form-group">
+            <label for="name">Item Name: *</label>
+            <!--
+                If Open Food Facts found a name for this barcode, pre-fill it
+                but leave the field editable. OFF names are sometimes wrong,
+                truncated, or in another language.
+            -->
+            <input type="text" id="name" name="name"
+                   value="{{ product_name or '' }}"
+                   placeholder="e.g., Great Value Pinto Beans 15oz"
+                   required>
+        </div>
+
+        <div class="form-group">
+            <label for="barcode">Barcode:</label>
+            <input type="text" id="barcode" name="barcode"
+                   value="{{ barcode or '' }}"
+                   placeholder="Leave blank for items without barcode"
+                   inputmode="numeric">
+        </div>
+
+        <div class="form-group">
+            <label for="quantity">Quantity: *</label>
+            <input type="number" id="quantity" name="quantity"
+                   min="0" value="1" inputmode="numeric" required>
+        </div>
+
+        <div class="form-group">
+            <label for="weight_per_unit">Weight per Unit (oz):</label>
+            <input type="number" id="weight_per_unit" name="weight_per_unit"
+                   step="0.1" min="0"
+                   placeholder="Optional — ounces per unit"
+                   inputmode="decimal">
+        </div>
+
+        <div class="form-group">
+            <label for="source">Source: *</label>
+            <!--
+                Only two options: "Purchased" (pantry bought it) or
+                "Second Harvest" (donated by the food bank). The spec says
+                to track these separately for reporting.
+            -->
+            <select id="source" name="source" required>
+                <option value="Purchased">Purchased</option>
+                <option value="Second Harvest">Second Harvest</option>
+            </select>
+        </div>
+
+        <button type="submit" class="btn btn-primary">Create Item</button>
+    </form>
+</div>
+
+<!--
+    Quick link back to the scanner for rapid receiving. During a delivery,
+    a volunteer scans one item, enters quantity, creates/updates, then
+    immediately scans the next.
+-->
+<div class="section">
+    <a href="{{ url_for('scan') }}" class="btn btn-secondary">Back to Scanner</a>
+    <a href="{{ url_for('index') }}" class="btn btn-secondary">View Inventory</a>
+</div>
+{% endblock %}

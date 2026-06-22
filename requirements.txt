@@ -1,0 +1,10 @@
+# Core web framework. Pinned to a minor version for reproducibility.
+Flask>=3.0,<4.0
+
+# HTTP client for the Open Food Facts API lookups. Used in app.py to
+# auto-fill product names when a new barcode is scanned.
+requests>=2.31,<3.0
+
+# Production WSGI server. Not used on cPanel/Passenger (which provides
+# its own WSGI handler), but needed for VPS deployments.
+gunicorn>=21.0,<23.0

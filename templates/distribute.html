@@ -1,0 +1,161 @@
+{% extends "base.html" %}
+{% block title %}Distribute — Pantry Tracker{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <h1>Pantry Day Distribution</h1>
+</div>
+
+<!--
+    Date picker — defaults to today. Staff can change it to enter numbers
+    from a previous day (e.g., entering Saturday's totals on Monday morning).
+-->
+<div class="section">
+    <form method="GET" class="date-picker-form">
+        <div class="form-row">
+            <div class="form-group">
+                <label for="date">Pantry Day Date:</label>
+                <input type="date" id="date" name="date" value="{{ selected_date }}">
+            </div>
+            <button type="submit" class="btn btn-secondary">Load Day</button>
+        </div>
+    </form>
+</div>
+
+<!--
+    Distribution entry form. Volunteer selects an item from a dropdown,
+    enters how many were given out, and optionally a total weight.
+-->
+<div class="section">
+    <h2>Record Distribution</h2>
+    <form method="POST">
+        <input type="hidden" name="day_date" value="{{ selected_date }}">
+
+        <div class="form-group">
+            <label for="item_id">Item: *</label>
+            <!--
+                The dropdown shows item name + source + current quantity so the
+                volunteer can tell which record to update without switching pages.
+            -->
+            <select id="item_id" name="item_id" required>
+                <option value="">-- Select Item --</option>
+                {% for item in items %}
+                <option value="{{ item.id }}">
+                    {{ item.name }} ({{ item.source }}) — Qty: {{ item.quantity }}
+                </option>
+                {% endfor %}
+            </select>
+        </div>
+
+        <!--
+            Search filter for the item dropdown. With hundreds of items,
+            scrolling through a <select> on mobile is painful. This narrows
+            the options as the volunteer types.
+        -->
+        <div class="form-group">
+            <label for="item-filter">Filter items:</label>
+            <input type="text" id="item-filter" placeholder="Type to filter..."
+                   oninput="filterSelect(this.value)">
+        </div>
+
+        <div class="form-group">
+            <label for="quantity_out">Quantity Given Out: *</label>
+            <input type="number" id="quantity_out" name="quantity_out"
+                   min="1" value="1" inputmode="numeric" required>
+        </div>
+
+        <div class="form-group">
+            <label for="total_weight">Total Weight (oz):</label>
+            <!--
+                Optional — some items are weighed in bulk rather than counted
+                individually. If provided, this is stored as-is (not computed
+                from quantity * weight_per_unit) because the actual weight of
+                a batch may differ from the sum of per-unit weights.
+            -->
+            <input type="number" id="total_weight" name="total_weight"
+                   step="0.1" min="0"
+                   placeholder="Optional"
+                   inputmode="decimal">
+        </div>
+
+        <button type="submit" class="btn btn-primary">Record Distribution</button>
+    </form>
+</div>
+
+<!--
+    Summary of what's been distributed on this pantry day so far. Gives staff
+    a running view of the day's activity without needing to go to Reports.
+-->
+{% if distributions %}
+<div class="section">
+    <h2>Distributions for {{ selected_date }}</h2>
+    <div class="table-responsive">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Item</th>
+                    <th>Source</th>
+                    <th>Qty Out</th>
+                    <th>Weight (oz)</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for d in distributions %}
+                <tr>
+                    <td>{{ d.name }}</td>
+                    <td>
+                        <span class="badge badge-{{ 'purchased' if d.source == 'Purchased' else 'harvest' }}">
+                            {{ d.source }}
+                        </span>
+                    </td>
+                    <td>{{ d.quantity_out }}</td>
+                    <td>{{ "%.1f"|format(d.total_weight) if d.total_weight else "—" }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+    // Filter the item <select> dropdown by typing. On mobile, long dropdowns
+    // are unusable without this. We hide non-matching <option> elements and
+    // show matching ones.
+    var allOptions = [];
+    var selectEl = document.getElementById('item_id');
+
+    // Cache all options on page load since we'll need them on every keystroke.
+    for (var i = 0; i < selectEl.options.length; i++) {
+        allOptions.push({
+            value: selectEl.options[i].value,
+            text: selectEl.options[i].textContent,
+            lower: selectEl.options[i].textContent.toLowerCase()
+        });
+    }
+
+    function filterSelect(query) {
+        var q = query.toLowerCase();
+        // Rebuild the select options with only matching items.
+        // Clearing and rebuilding is simpler and more reliable across browsers
+        // than hiding individual options (which some mobile browsers don't support).
+        selectEl.innerHTML = '';
+        var placeholder = document.createElement('option');
+        placeholder.value = '';
+        placeholder.textContent = '-- Select Item --';
+        selectEl.appendChild(placeholder);
+
+        allOptions.forEach(function(opt) {
+            if (!opt.value) return; // skip placeholder
+            if (!q || opt.lower.includes(q)) {
+                var option = document.createElement('option');
+                option.value = opt.value;
+                option.textContent = opt.text;
+                selectEl.appendChild(option);
+            }
+        });
+    }
+</script>
+{% endblock %}

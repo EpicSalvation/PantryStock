@@ -1,0 +1,132 @@
+{% extends "base.html" %}
+{% block title %}Reports — Pantry Tracker{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <h1>Distribution Reports</h1>
+</div>
+
+<!--
+    Date range picker for the report. Defaults to today only. Staff can
+    select a range for weekly/monthly summaries needed for grant reporting
+    to Second Harvest or other funders.
+-->
+<div class="section">
+    <form method="GET" class="date-picker-form">
+        <div class="form-row">
+            <div class="form-group">
+                <label for="start_date">Start Date:</label>
+                <input type="date" id="start_date" name="start_date" value="{{ start_date }}">
+            </div>
+            <div class="form-group">
+                <label for="end_date">End Date:</label>
+                <input type="date" id="end_date" name="end_date" value="{{ end_date }}">
+            </div>
+            <button type="submit" class="btn btn-primary">Generate Report</button>
+        </div>
+    </form>
+</div>
+
+<!--
+    Quick date shortcuts for common report periods. Saves staff from
+    fiddling with date pickers on a phone touchscreen.
+-->
+<div class="section">
+    <h3>Quick Select Previous Pantry Days</h3>
+    {% if pantry_days %}
+    <div class="quick-dates">
+        {% for pd in pantry_days[:10] %}
+        <a href="{{ url_for('reports', start_date=pd.day_date, end_date=pd.day_date) }}"
+           class="btn btn-sm btn-secondary">{{ pd.day_date }}</a>
+        {% endfor %}
+    </div>
+    {% else %}
+    <p>No pantry days recorded yet.</p>
+    {% endif %}
+</div>
+
+<!--
+    Summary section — aggregate totals by source. This is the key number
+    for grant reports: "We distributed X lbs of Second Harvest food and
+    Y lbs of Purchased food this month."
+-->
+{% if summary %}
+<div class="section">
+    <h2>Summary: {{ start_date }} to {{ end_date }}</h2>
+    <div class="summary-cards">
+        {% for row in summary %}
+        <div class="summary-card">
+            <h3>{{ row.source }}</h3>
+            <div class="summary-stat">
+                <span class="stat-value">{{ row.total_quantity or 0 }}</span>
+                <span class="stat-label">items distributed</span>
+            </div>
+            <div class="summary-stat">
+                <span class="stat-value">
+                    {% if row.total_weight %}
+                        {{ "%.1f"|format(row.total_weight) }} oz
+                        ({{ "%.1f"|format(row.total_weight / 16.0) }} lbs)
+                    {% else %}
+                        N/A
+                    {% endif %}
+                </span>
+                <span class="stat-label">total weight</span>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+
+    <!--
+        CSV export button. Generates a downloadable file with the same data
+        shown on screen, formatted for Excel / Google Sheets.
+    -->
+    <div class="export-section">
+        <a href="{{ url_for('reports_csv', start_date=start_date, end_date=end_date) }}"
+           class="btn btn-secondary">Export as CSV</a>
+    </div>
+</div>
+{% endif %}
+
+<!--
+    Detail table — one row per item, showing individual distribution totals.
+    Sorted by source then name so Purchased and Second Harvest items are
+    visually grouped.
+-->
+{% if report_data %}
+<div class="section">
+    <h2>Item Detail</h2>
+    <div class="table-responsive">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Item</th>
+                    <th>Barcode</th>
+                    <th>Source</th>
+                    <th>Qty Out</th>
+                    <th>Weight (oz)</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in report_data %}
+                <tr>
+                    <td>{{ row.name }}</td>
+                    <td>{{ row.barcode or "—" }}</td>
+                    <td>
+                        <span class="badge badge-{{ 'purchased' if row.source == 'Purchased' else 'harvest' }}">
+                            {{ row.source }}
+                        </span>
+                    </td>
+                    <td>{{ row.total_quantity or 0 }}</td>
+                    <td>{{ "%.1f"|format(row.total_weight) if row.total_weight else "—" }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% elif summary is defined and not summary %}
+<div class="empty-state">
+    <p>No distributions recorded for this date range.</p>
+</div>
+{% endif %}
+{% endblock %}

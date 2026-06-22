@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Login — Pantry Inventory{% endblock %}
+
+{% block content %}
+<div class="login-container">
+    <h1>Pantry Inventory</h1>
+    <p class="login-subtitle">Enter your PIN to continue</p>
+
+    <form method="POST" action="{{ url_for('login') }}{% if request.args.get('next') %}?next={{ request.args.get('next') }}{% endif %}">
+        <!--
+            type="password" hides the PIN as dots on screen, preventing
+            shoulder-surfing in a busy pantry. inputmode="numeric" tells
+            mobile browsers to show the number pad, which is way faster
+            than a full keyboard for entering a 4-digit PIN.
+        -->
+        <div class="form-group">
+            <input type="password"
+                   name="pin"
+                   inputmode="numeric"
+                   pattern="[0-9]*"
+                   placeholder="Enter PIN"
+                   class="pin-input"
+                   autocomplete="off"
+                   autofocus
+                   required>
+        </div>
+        <button type="submit" class="btn btn-primary btn-full">Enter</button>
+    </form>
+</div>
+{% endblock %}

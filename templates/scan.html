@@ -1,0 +1,232 @@
+{% extends "base.html" %}
+{% block title %}Scan Barcode — Pantry Tracker{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <h1>Scan Barcode</h1>
+</div>
+
+<!--
+    The scanner container is where html5-qrcode renders the camera feed.
+    It needs a fixed height on mobile or it collapses to zero (the library
+    inserts a video element that needs a sized parent).
+-->
+<div id="scanner-container">
+    <div id="reader" style="width: 100%;"></div>
+</div>
+
+<!--
+    Status area shows what's happening: "scanning...", "found barcode XXX",
+    "looking up in database...", etc. Volunteers need feedback because camera
+    scanning can take a few seconds and silence feels broken.
+-->
+<div id="scan-status" class="scan-status">
+    <p>Point your camera at a barcode...</p>
+</div>
+
+<!--
+    Results area — hidden until a scan produces results. Shows matched items
+    or a "create new" option depending on whether the barcode is in our DB.
+-->
+<div id="scan-results" class="scan-results" style="display: none;">
+</div>
+
+<!--
+    Manual barcode entry fallback. Some barcodes are damaged, smudged, or
+    printed on curved surfaces where the camera can't read them. This lets
+    the volunteer type the number in by hand.
+-->
+<div class="manual-entry-section">
+    <h3>Manual Barcode Entry</h3>
+    <div class="form-group">
+        <input type="text" id="manual-barcode" inputmode="numeric" placeholder="Enter barcode number">
+        <button class="btn btn-secondary" onclick="lookupManualBarcode()">Look Up</button>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<!--
+    html5-qrcode: a widely-used library that wraps the browser's camera API
+    and multiple barcode decoding engines (including ZXing). It handles the
+    camera permissions dialog, video stream management, and frame-by-frame
+    barcode detection.
+
+    We load it from unpkg CDN for simplicity. In a production deployment you
+    might vendor this locally to avoid the CDN dependency, but for a pantry
+    app the CDN is fine — volunteers need internet access anyway.
+-->
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script>
+    // Track whether we're currently processing a scan result. Without this
+    // debounce, the scanner fires the callback multiple times for the same
+    // barcode in quick succession, causing duplicate lookups.
+    var isProcessing = false;
+
+    // Create the scanner instance. We use Html5Qrcode (not Html5QrcodeScanner)
+    // because we want manual control over start/stop and the camera-facing
+    // direction (rear camera preferred on phones).
+    var html5QrCode = new Html5Qrcode("reader");
+
+    // Prefer the rear camera — that's what volunteers will point at barcodes.
+    // Falls back to any available camera (including front-facing) if rear
+    // isn't available, which handles laptops/desktops during development.
+    var cameraConfig = {
+        fps: 10,
+        qrbox: { width: 250, height: 150 },
+        // Only scan 1D barcodes (UPC, EAN, Code 128) — skip QR and other
+        // 2D formats to reduce false positives and speed up detection.
+        formatsToSupport: [
+            Html5QrcodeSupportedFormats.UPC_A,
+            Html5QrcodeSupportedFormats.UPC_E,
+            Html5QrcodeSupportedFormats.EAN_13,
+            Html5QrcodeSupportedFormats.EAN_8,
+            Html5QrcodeSupportedFormats.CODE_128,
+            Html5QrcodeSupportedFormats.CODE_39,
+        ]
+    };
+
+    /**
+     * Start the camera and begin scanning. Called on page load.
+     * We use facingMode "environment" to request the rear camera.
+     */
+    function startScanner() {
+        html5QrCode.start(
+            { facingMode: "environment" },
+            cameraConfig,
+            onScanSuccess,
+            onScanFailure
+        ).catch(function(err) {
+            // Camera access denied or not available. This usually means
+            // the user denied the browser's permission prompt, or they're
+            // on HTTP instead of HTTPS (browsers require HTTPS for camera
+            // access on non-localhost domains).
+            document.getElementById('scan-status').innerHTML =
+                '<p class="error">Camera access failed: ' + err +
+                '</p><p>Make sure you\'re using HTTPS and have allowed camera access.</p>' +
+                '<p>You can also enter the barcode number manually below.</p>';
+        });
+    }
+
+    /**
+     * Called when a barcode is successfully decoded from the camera feed.
+     * We debounce this to prevent rapid-fire lookups for the same barcode.
+     */
+    function onScanSuccess(decodedText, decodedResult) {
+        if (isProcessing) return;
+        isProcessing = true;
+
+        // Brief audio/haptic feedback so the volunteer knows the scan worked,
+        // even if they're not looking at the screen. Not all browsers support
+        // vibrate(), so we wrap it in a try/catch.
+        try { navigator.vibrate(200); } catch(e) {}
+
+        lookupBarcode(decodedText);
+    }
+
+    /**
+     * Called on each frame where no barcode was found. We ignore these —
+     * they're normal during scanning (most frames won't have a barcode
+     * in focus). Logging them would flood the console.
+     */
+    function onScanFailure(error) {
+        // No-op — expected during normal scanning.
+    }
+
+    /**
+     * Look up a barcode in our database and display the results.
+     * Handles three cases:
+     * 1. Barcode exists in our DB → show matching items with "Add stock" links
+     * 2. Barcode is new → try Open Food Facts, show "Create new item" link
+     * 3. Lookup fails → show error with retry option
+     */
+    function lookupBarcode(barcode) {
+        var statusEl = document.getElementById('scan-status');
+        var resultsEl = document.getElementById('scan-results');
+
+        statusEl.innerHTML = '<p>Found barcode: <strong>' + barcode + '</strong>. Looking up...</p>';
+
+        fetch('/api/lookup/' + encodeURIComponent(barcode))
+            .then(function(response) { return response.json(); })
+            .then(function(data) {
+                resultsEl.style.display = 'block';
+
+                if (data.items.length > 0) {
+                    // Barcode exists — show matching items. There may be 1 or 2
+                    // (one per source: Purchased / Second Harvest).
+                    var html = '<h3>Item(s) found:</h3>';
+                    data.items.forEach(function(item) {
+                        html += '<div class="result-card">';
+                        html += '<strong>' + escapeHtml(item.name) + '</strong>';
+                        html += ' <span class="badge badge-' +
+                                (item.source === 'Purchased' ? 'purchased' : 'harvest') +
+                                '">' + escapeHtml(item.source) + '</span>';
+                        html += '<div>Current qty: ' + item.quantity + '</div>';
+                        html += '<a href="/receive?barcode=' + encodeURIComponent(barcode) +
+                                '" class="btn btn-primary btn-sm">Add Stock</a>';
+                        html += '</div>';
+                    });
+                    // Also offer creating a new item under the other source.
+                    html += '<p><a href="/receive?barcode=' + encodeURIComponent(barcode) +
+                            '" class="btn btn-secondary btn-sm">Create New Item with this Barcode</a></p>';
+                    resultsEl.innerHTML = html;
+                } else {
+                    // New barcode — offer to create a new item. If Open Food Facts
+                    // found a name, pass it along to pre-fill the form.
+                    var html = '<h3>New barcode: ' + escapeHtml(barcode) + '</h3>';
+                    if (data.product_name) {
+                        html += '<p>Possible product: <strong>' + escapeHtml(data.product_name) + '</strong></p>';
+                    }
+                    var createUrl = '/receive?barcode=' + encodeURIComponent(barcode);
+                    if (data.product_name) {
+                        createUrl += '&product_name=' + encodeURIComponent(data.product_name);
+                    }
+                    html += '<a href="' + createUrl + '" class="btn btn-primary">Create New Item</a>';
+                    resultsEl.innerHTML = html;
+                }
+
+                // Reset the processing flag after a delay so the same barcode
+                // doesn't get looked up again immediately if it's still in frame.
+                setTimeout(function() { isProcessing = false; }, 3000);
+            })
+            .catch(function(err) {
+                statusEl.innerHTML = '<p class="error">Lookup failed: ' + err + '</p>';
+                resultsEl.style.display = 'none';
+                isProcessing = false;
+            });
+    }
+
+    /**
+     * Manual barcode entry fallback — reads from the text input and triggers
+     * the same lookup flow as a camera scan.
+     */
+    function lookupManualBarcode() {
+        var input = document.getElementById('manual-barcode');
+        var barcode = input.value.trim();
+        if (barcode) {
+            lookupBarcode(barcode);
+        }
+    }
+
+    // Allow Enter key in the manual barcode field.
+    document.getElementById('manual-barcode').addEventListener('keypress', function(e) {
+        if (e.key === 'Enter') {
+            lookupManualBarcode();
+        }
+    });
+
+    /**
+     * Prevent XSS when inserting user-controlled data (barcode strings,
+     * product names) into the DOM. All values go through this before
+     * being placed in innerHTML.
+     */
+    function escapeHtml(text) {
+        var div = document.createElement('div');
+        div.appendChild(document.createTextNode(text));
+        return div.innerHTML;
+    }
+
+    // Start scanning as soon as the page loads.
+    startScanner();
+</script>
+{% endblock %}

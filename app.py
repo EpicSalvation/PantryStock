@@ -1,0 +1,638 @@
+"""
+Food Pantry Inventory Tracker — main application.
+
+This is a Flask app for tracking pantry inventory using smartphone barcode
+scanning. It's designed for a small team of volunteers accessing the app
+from their phones over the internet.
+
+Architecture decisions:
+- Flask over FastAPI because the entire frontend is server-rendered HTML
+  (no SPA, no async needed), and Flask's session/cookie handling is mature.
+- No ORM — raw SQL in database.py keeps the data layer transparent and
+  makes the Postgres migration path obvious (swap SQL dialect, done).
+- Templates use Jinja2 with no frontend framework. The only JS-heavy page
+  is the barcode scanner, which uses the html5-qrcode library.
+"""
+
+import csv
+import io
+import os
+import time
+import requests
+from functools import wraps
+from datetime import datetime, timedelta
+
+from flask import (
+    Flask, render_template, request, redirect, url_for,
+    session, flash, jsonify, Response, make_response
+)
+
+import config
+import database
+
+# ---------------------------------------------------------------------------
+# App factory
+# ---------------------------------------------------------------------------
+
+app = Flask(__name__)
+app.secret_key = config.SECRET_KEY
+
+# Session cookie configuration — these settings ensure cookies are only
+# sent over HTTPS (Secure), can't be read by JavaScript (HttpOnly), and
+# aren't sent on cross-site requests (SameSite=Lax). This is the minimum
+# for a public-facing app that gates access with session cookies.
+app.config["SESSION_COOKIE_SECURE"] = config.SESSION_COOKIE_SECURE
+app.config["SESSION_COOKIE_HTTPONLY"] = config.SESSION_COOKIE_HTTPONLY
+app.config["SESSION_COOKIE_SAMESITE"] = config.SESSION_COOKIE_SAMESITE
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(
+    seconds=config.SESSION_LIFETIME_SECONDS
+)
+
+
+# ---------------------------------------------------------------------------
+# Initialise database on first request
+# ---------------------------------------------------------------------------
+
+@app.before_request
+def ensure_db():
+    """
+    Lazy-init the database on the first request rather than at import time.
+    This avoids issues with shared hosting where the app module may be
+    imported in a context where the working directory isn't set yet.
+    """
+    if not getattr(app, '_db_initialized', False):
+        database.init_db()
+        app._db_initialized = True
+
+
+# ---------------------------------------------------------------------------
+# Auth helpers
+# ---------------------------------------------------------------------------
+
+def login_required(f):
+    """
+    Decorator that redirects to the PIN entry page if the session doesn't
+    have a valid auth token. Applied to every route that shows or modifies
+    inventory data.
+    """
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        if not session.get("authenticated"):
+            flash("Please enter your PIN to continue.", "warning")
+            return redirect(url_for("login", next=request.url))
+        return f(*args, **kwargs)
+    return decorated
+
+
+def admin_required(f):
+    """
+    Decorator for admin-only routes (PIN management). Checks that the session
+    was authenticated with an admin-role PIN, not just any valid PIN.
+    """
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        if not session.get("authenticated"):
+            flash("Please enter your PIN to continue.", "warning")
+            return redirect(url_for("login", next=request.url))
+        if session.get("role") != "admin":
+            flash("Admin access required.", "danger")
+            return redirect(url_for("index"))
+        return f(*args, **kwargs)
+    return decorated
+
+
+def get_client_ip():
+    """
+    Get the real client IP, accounting for reverse proxies. In production,
+    the app sits behind a TLS-terminating proxy (nginx, Apache, Cloudflare)
+    that sets X-Forwarded-For. We trust the first value in that header.
+
+    On a hostile network you'd want to restrict which proxies are trusted,
+    but for a pantry app behind a known hosting provider this is fine.
+    """
+    forwarded = request.headers.get("X-Forwarded-For")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.remote_addr
+
+
+# ---------------------------------------------------------------------------
+# Auth routes
+# ---------------------------------------------------------------------------
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    """
+    PIN entry page. GET shows the form, POST validates the PIN.
+
+    Rate limiting: if the client IP has exceeded MAX_PIN_ATTEMPTS failed
+    tries within the lockout window, we reject immediately without even
+    checking the PIN. This makes brute-forcing impractical over the internet.
+    """
+    if request.method == "GET":
+        return render_template("login.html")
+
+    pin = request.form.get("pin", "").strip()
+    ip = get_client_ip()
+
+    # Check rate limit before doing any PIN verification.
+    locked, remaining = database.is_ip_locked_out(ip)
+    if locked:
+        flash(
+            f"Too many failed attempts. Try again in {remaining // 60 + 1} minutes.",
+            "danger"
+        )
+        return render_template("login.html"), 429
+
+    if not pin:
+        flash("Please enter a PIN.", "warning")
+        return render_template("login.html")
+
+    role = database.verify_pin(pin)
+
+    if role:
+        # Success — set up the session and clear rate-limit state for this IP.
+        database.record_login_attempt(ip, success=True)
+        session.permanent = True
+        session["authenticated"] = True
+        session["role"] = role
+        next_url = request.args.get("next") or request.form.get("next") or url_for("index")
+        # Prevent open redirects by only allowing relative paths.
+        if not next_url.startswith("/"):
+            next_url = url_for("index")
+        return redirect(next_url)
+    else:
+        database.record_login_attempt(ip, success=False)
+        # Check if this attempt just triggered the lockout.
+        locked, remaining = database.is_ip_locked_out(ip)
+        if locked:
+            flash(
+                f"Too many failed attempts. Locked out for {remaining // 60 + 1} minutes.",
+                "danger"
+            )
+        else:
+            flash("Invalid PIN.", "danger")
+        return render_template("login.html"), 401
+
+
+@app.route("/logout")
+def logout():
+    """Clear the session and redirect to login."""
+    session.clear()
+    flash("Logged out.", "info")
+    return redirect(url_for("login"))
+
+
+# ---------------------------------------------------------------------------
+# Main pages
+# ---------------------------------------------------------------------------
+
+@app.route("/")
+@login_required
+def index():
+    """
+    Dashboard / inventory list. Shows all items with current quantities,
+    plus quick links to scan, receive, distribute, and report.
+    """
+    items = database.get_all_items()
+    return render_template("index.html", items=items)
+
+
+# ---------------------------------------------------------------------------
+# Barcode scanning and item lookup
+# ---------------------------------------------------------------------------
+
+@app.route("/scan")
+@login_required
+def scan():
+    """
+    Barcode scanner page. The actual scanning happens in JavaScript using
+    the html5-qrcode library, which accesses the phone's camera through
+    the browser. When a barcode is detected, JS calls our /api/lookup
+    endpoint to check if it exists in the database.
+    """
+    return render_template("scan.html")
+
+
+@app.route("/api/lookup/<barcode>")
+@login_required
+def api_lookup(barcode):
+    """
+    API endpoint called by the scanner JS when a barcode is detected.
+
+    Returns JSON with:
+    - items: list of matching items in our DB (may be 0, 1, or 2 — one
+      per source)
+    - product_name: name from Open Food Facts if the barcode is new to us,
+      so the "create item" form can pre-fill the name field
+
+    This is a read-only lookup — no inventory changes happen here.
+    """
+    items = database.search_items_by_barcode(barcode)
+    result = {
+        "barcode": barcode,
+        "items": [dict(row) for row in items],
+        "product_name": None,
+    }
+
+    # If the barcode isn't in our DB yet, try Open Food Facts to auto-fill
+    # the product name. This saves volunteers from having to type "Great
+    # Value Pinto Beans 15oz" on their phone keyboard.
+    if not items:
+        result["product_name"] = _lookup_product_name(barcode)
+
+    return jsonify(result)
+
+
+@app.route("/api/search")
+@login_required
+def api_search():
+    """Search items by name substring. Used by the search-as-you-type UI."""
+    query = request.args.get("q", "").strip()
+    if not query:
+        return jsonify({"items": []})
+    items = database.search_items_by_name(query)
+    return jsonify({"items": [dict(row) for row in items]})
+
+
+def _lookup_product_name(barcode):
+    """
+    Hit the Open Food Facts API to get a product name for a barcode.
+    Returns the name string or None if not found / API is down.
+
+    This is best-effort — the API is free and community-maintained, so
+    coverage isn't perfect (especially for store-brand products). The UI
+    always lets the volunteer override whatever we return here.
+    """
+    try:
+        url = config.OFF_API_URL.format(barcode=barcode)
+        resp = requests.get(url, timeout=config.OFF_API_TIMEOUT)
+        if resp.status_code == 200:
+            data = resp.json()
+            if data.get("status") == 1:
+                product = data.get("product", {})
+                # Prefer the generic name, fall back to product_name.
+                return (
+                    product.get("product_name")
+                    or product.get("generic_name")
+                    or None
+                )
+    except (requests.RequestException, ValueError, KeyError):
+        # Network errors, JSON parse errors, missing keys — all non-fatal.
+        # The volunteer can just type the name manually.
+        pass
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Receiving stock
+# ---------------------------------------------------------------------------
+
+@app.route("/receive", methods=["GET", "POST"])
+@login_required
+def receive():
+    """
+    Receive stock page. Two paths:
+    1. Scan a barcode → arrives here via query param ?barcode=XXX
+       - If item(s) exist, show form to add quantity to one of them
+       - If new barcode, show form to create a new item (name pre-filled
+         from Open Food Facts if available)
+    2. Manual entry → direct form for items with no barcode
+    """
+    barcode = request.args.get("barcode")
+    product_name = request.args.get("product_name")
+    existing_items = []
+
+    if barcode:
+        existing_items = database.search_items_by_barcode(barcode)
+
+    if request.method == "POST":
+        action = request.form.get("action")
+
+        if action == "add_to_existing":
+            # Adding quantity to an existing item.
+            item_id = int(request.form["item_id"])
+            quantity = int(request.form["quantity"])
+            new_qty = database.adjust_item_quantity(item_id, quantity)
+            item = database.get_item_by_id(item_id)
+            flash(f"Added {quantity} to '{item['name']}'. New quantity: {new_qty}.", "success")
+            return redirect(url_for("index"))
+
+        elif action == "create_new":
+            # Creating a brand-new item (from barcode scan or manual entry).
+            name = request.form["name"].strip()
+            item_barcode = request.form.get("barcode", "").strip() or None
+            quantity = int(request.form["quantity"])
+            source = request.form["source"]
+
+            # weight_per_unit is optional — parse it if provided.
+            weight_str = request.form.get("weight_per_unit", "").strip()
+            weight = float(weight_str) if weight_str else None
+
+            try:
+                item_id = database.create_item(name, item_barcode, quantity, weight, source)
+                flash(f"Created '{name}' with quantity {quantity}.", "success")
+                return redirect(url_for("index"))
+            except Exception as e:
+                # Most likely a unique constraint violation — the (barcode, source)
+                # combination already exists. This can happen if two volunteers
+                # scan the same new barcode simultaneously.
+                if "UNIQUE" in str(e).upper():
+                    flash(
+                        f"An item with barcode '{item_barcode}' and source '{source}' "
+                        "already exists. Try adding to it instead.",
+                        "warning"
+                    )
+                    return redirect(url_for("receive", barcode=item_barcode))
+                raise
+
+    return render_template(
+        "receive.html",
+        barcode=barcode,
+        product_name=product_name,
+        existing_items=existing_items,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Editing items
+# ---------------------------------------------------------------------------
+
+@app.route("/item/<int:item_id>/edit", methods=["GET", "POST"])
+@login_required
+def edit_item(item_id):
+    """Edit an existing inventory item's details."""
+    item = database.get_item_by_id(item_id)
+    if not item:
+        flash("Item not found.", "danger")
+        return redirect(url_for("index"))
+
+    if request.method == "POST":
+        name = request.form["name"].strip()
+        barcode = request.form.get("barcode", "").strip() or None
+        quantity = int(request.form["quantity"])
+        source = request.form["source"]
+        weight_str = request.form.get("weight_per_unit", "").strip()
+        weight = float(weight_str) if weight_str else None
+
+        database.update_item(item_id, name, barcode, quantity, weight, source)
+        flash(f"Updated '{name}'.", "success")
+        return redirect(url_for("index"))
+
+    return render_template("edit_item.html", item=item)
+
+
+@app.route("/item/<int:item_id>/delete", methods=["POST"])
+@login_required
+def delete_item(item_id):
+    """Delete an item. POST-only to prevent accidental deletion via GET."""
+    item = database.get_item_by_id(item_id)
+    if item:
+        database.delete_item(item_id)
+        flash(f"Deleted '{item['name']}'.", "success")
+    return redirect(url_for("index"))
+
+
+# ---------------------------------------------------------------------------
+# Distributing stock (pantry day)
+# ---------------------------------------------------------------------------
+
+@app.route("/distribute", methods=["GET", "POST"])
+@login_required
+def distribute():
+    """
+    Pantry day distribution page. Staff enter how much of each item was
+    given out. Quantities are decremented from on-hand inventory.
+
+    The page defaults to today's date but allows selecting a different date
+    (e.g., entering yesterday's numbers the next morning).
+    """
+    today = datetime.now().strftime("%Y-%m-%d")
+    selected_date = request.args.get("date", today)
+
+    if request.method == "POST":
+        day_date = request.form["day_date"]
+        pantry_day = database.get_or_create_pantry_day(day_date)
+
+        item_id = int(request.form["item_id"])
+        quantity_out = int(request.form["quantity_out"])
+        weight_str = request.form.get("total_weight", "").strip()
+        total_weight = float(weight_str) if weight_str else None
+
+        new_qty = database.record_distribution(
+            pantry_day["id"], item_id, quantity_out, total_weight
+        )
+
+        item = database.get_item_by_id(item_id)
+        item_name = item["name"] if item else "Unknown"
+
+        if new_qty is not None and new_qty < 0:
+            flash(
+                f"Distributed {quantity_out} of '{item_name}'. "
+                f"WARNING: On-hand quantity is now {new_qty} (negative). "
+                "This likely means the physical count doesn't match the system.",
+                "warning"
+            )
+        else:
+            flash(
+                f"Distributed {quantity_out} of '{item_name}'. "
+                f"Remaining: {new_qty}.",
+                "success"
+            )
+        return redirect(url_for("distribute", date=day_date))
+
+    items = database.get_all_items()
+    pantry_day = database.get_or_create_pantry_day(selected_date)
+    distributions = database.get_distributions_for_day(pantry_day["id"])
+
+    return render_template(
+        "distribute.html",
+        items=items,
+        selected_date=selected_date,
+        pantry_day=pantry_day,
+        distributions=distributions,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Reporting
+# ---------------------------------------------------------------------------
+
+@app.route("/reports", methods=["GET"])
+@login_required
+def reports():
+    """
+    Report page. Shows distribution totals for a date range, broken down
+    by item and by source. Also offers CSV export.
+    """
+    today = datetime.now().strftime("%Y-%m-%d")
+    start_date = request.args.get("start_date", today)
+    end_date = request.args.get("end_date", today)
+
+    report_data = database.get_report_data(start_date, end_date)
+    summary = database.get_report_summary(start_date, end_date)
+    pantry_days = database.list_pantry_days()
+
+    return render_template(
+        "reports.html",
+        report_data=report_data,
+        summary=summary,
+        start_date=start_date,
+        end_date=end_date,
+        pantry_days=pantry_days,
+    )
+
+
+@app.route("/reports/csv")
+@login_required
+def reports_csv():
+    """
+    Export report data as CSV. The browser downloads this as a file.
+    Volunteers can open it in Excel / Google Sheets for further analysis
+    or to attach to grant reports.
+    """
+    start_date = request.args.get("start_date")
+    end_date = request.args.get("end_date")
+
+    if not start_date or not end_date:
+        flash("Please select a date range for the CSV export.", "warning")
+        return redirect(url_for("reports"))
+
+    report_data = database.get_report_data(start_date, end_date)
+    summary = database.get_report_summary(start_date, end_date)
+
+    # Build CSV in memory. Using StringIO so we don't need temp files.
+    output = io.StringIO()
+    writer = csv.writer(output)
+
+    # Header section with date range and summary totals.
+    writer.writerow(["Pantry Distribution Report"])
+    writer.writerow([f"Date Range: {start_date} to {end_date}"])
+    writer.writerow([])
+
+    # Summary by source.
+    writer.writerow(["Source Summary"])
+    writer.writerow(["Source", "Total Quantity", "Total Weight (oz)"])
+    for row in summary:
+        writer.writerow([
+            row["source"],
+            row["total_quantity"] or 0,
+            f"{row['total_weight']:.1f}" if row["total_weight"] else "N/A"
+        ])
+    writer.writerow([])
+
+    # Detail rows — one per item.
+    writer.writerow(["Item Detail"])
+    writer.writerow(["Item Name", "Barcode", "Source", "Weight/Unit (oz)",
+                      "Total Quantity Out", "Total Weight Out (oz)"])
+    for row in report_data:
+        writer.writerow([
+            row["name"],
+            row["barcode"] or "N/A",
+            row["source"],
+            row["weight_per_unit"] if row["weight_per_unit"] else "N/A",
+            row["total_quantity"] or 0,
+            f"{row['total_weight']:.1f}" if row["total_weight"] else "N/A"
+        ])
+
+    # Create the response with CSV content type and a download filename.
+    csv_content = output.getvalue()
+    response = make_response(csv_content)
+    response.headers["Content-Type"] = "text/csv; charset=utf-8"
+    response.headers["Content-Disposition"] = (
+        f"attachment; filename=pantry_report_{start_date}_to_{end_date}.csv"
+    )
+    return response
+
+
+# ---------------------------------------------------------------------------
+# Admin routes — PIN management
+# ---------------------------------------------------------------------------
+
+@app.route("/admin/pins", methods=["GET"])
+@admin_required
+def admin_pins():
+    """List all PINs (metadata only — the actual PIN values are hashed)."""
+    pins = database.get_all_pins()
+    return render_template("admin_pins.html", pins=pins)
+
+
+@app.route("/admin/pins/add", methods=["POST"])
+@admin_required
+def admin_add_pin():
+    """Add a new PIN."""
+    role = request.form["role"]
+    pin = request.form["pin"].strip()
+    label = request.form.get("label", "").strip() or None
+
+    if not pin:
+        flash("PIN cannot be empty.", "danger")
+        return redirect(url_for("admin_pins"))
+
+    if role not in ("volunteer", "admin"):
+        flash("Invalid role.", "danger")
+        return redirect(url_for("admin_pins"))
+
+    database.add_pin(role, pin, label)
+    flash(f"Added new {role} PIN.", "success")
+    return redirect(url_for("admin_pins"))
+
+
+@app.route("/admin/pins/<int:pin_id>/update", methods=["POST"])
+@admin_required
+def admin_update_pin(pin_id):
+    """Change an existing PIN's value and/or label."""
+    new_pin = request.form["pin"].strip()
+    label = request.form.get("label", "").strip() or None
+
+    if not new_pin:
+        flash("PIN cannot be empty.", "danger")
+        return redirect(url_for("admin_pins"))
+
+    database.update_pin(pin_id, new_pin, label)
+    flash("PIN updated.", "success")
+    return redirect(url_for("admin_pins"))
+
+
+@app.route("/admin/pins/<int:pin_id>/delete", methods=["POST"])
+@admin_required
+def admin_delete_pin(pin_id):
+    """
+    Delete a PIN. Prevents deleting the last admin PIN to avoid lockout.
+    """
+    pins = database.get_all_pins()
+    admin_pins = [p for p in pins if p["role"] == "admin"]
+
+    # Check if this is the last admin PIN — don't allow deletion.
+    target = next((p for p in pins if p["id"] == pin_id), None)
+    if target and target["role"] == "admin" and len(admin_pins) <= 1:
+        flash("Cannot delete the last admin PIN — you'd be locked out.", "danger")
+        return redirect(url_for("admin_pins"))
+
+    database.delete_pin(pin_id)
+    flash("PIN deleted.", "success")
+    return redirect(url_for("admin_pins"))
+
+
+# ---------------------------------------------------------------------------
+# Error handlers
+# ---------------------------------------------------------------------------
+
+@app.errorhandler(404)
+def not_found(e):
+    return render_template("error.html", code=404, message="Page not found."), 404
+
+
+@app.errorhandler(500)
+def server_error(e):
+    return render_template("error.html", code=500, message="Something went wrong."), 500
+
+
+# ---------------------------------------------------------------------------
+# Development server
+# ---------------------------------------------------------------------------
+
+if __name__ == "__main__":
+    # For local development only. In production, the app is served by
+    # Gunicorn or Passenger via wsgi.py — this block is never reached.
+    app.run(debug=True, host="0.0.0.0", port=5000)

@@ -23,11 +23,19 @@
 </div>
 
 <!--
-    Distribution entry form. Volunteer selects an item from a dropdown,
-    enters how many were given out, and optionally a total weight.
+    Distribution entry form. Volunteer selects an item, then enters the
+    *remaining* stock count after the pantry day. The page works out how much
+    was distributed (previous on-hand - new count) and sets on-hand to the
+    counted value — so the post-pantry inventory and the distribution numbers
+    are captured in one step.
 -->
 <div class="section">
-    <h2>Record Distribution</h2>
+    <h2>Record Post-Pantry Count</h2>
+    <p class="help-text">
+        Enter the stock remaining for each item after the pantry day. The
+        amount distributed is calculated automatically and on-hand levels are
+        updated to match your count.
+    </p>
     <form method="POST">
         <input type="hidden" name="day_date" value="{{ selected_date }}">
 
@@ -35,13 +43,13 @@
             <label for="item_id">Item: *</label>
             <!--
                 The dropdown shows item name + source + current quantity so the
-                volunteer can tell which record to update without switching pages.
+                volunteer can see the on-hand figure their count will replace.
             -->
             <select id="item_id" name="item_id" required>
                 <option value="">-- Select Item --</option>
                 {% for item in items %}
                 <option value="{{ item.id }}">
-                    {{ item.name }} ({{ item.source }}) — Qty: {{ item.quantity }}
+                    {{ item.name }} ({{ item.source }}) — On hand: {{ item.quantity }}
                 </option>
                 {% endfor %}
             </select>
@@ -59,9 +67,13 @@
         </div>
 
         <div class="form-group">
-            <label for="quantity_out">Quantity Given Out: *</label>
-            <input type="number" id="quantity_out" name="quantity_out"
-                   min="1" value="1" inputmode="numeric" required>
+            <label for="new_count">Remaining Stock Count: *</label>
+            <!--
+                The count left on the shelf after the pantry day. Distributed
+                quantity = previous on-hand - this number. Allows 0 (sold out).
+            -->
+            <input type="number" id="new_count" name="new_count"
+                   min="0" value="0" inputmode="numeric" required>
         </div>
 
         <div class="form-group">
@@ -78,7 +90,7 @@
                    inputmode="decimal">
         </div>
 
-        <button type="submit" class="btn btn-primary">Record Distribution</button>
+        <button type="submit" class="btn btn-primary">Save Count &amp; Record Distribution</button>
     </form>
 </div>
 

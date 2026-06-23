@@ -494,31 +494,52 @@ def list_pantry_days():
         ).fetchall()
 
 
-def record_distribution(pantry_day_id, item_id, quantity_out, total_weight=None):
+def record_distribution_by_count(pantry_day_id, item_id, new_count, total_weight=None):
     """
-    Record a distribution of an item on a pantry day. Also decrements
-    the item's on-hand quantity by quantity_out.
+    Record a distribution by entering the *remaining* on-hand count after a
+    pantry day (i.e. the post-pantry physical inventory). The amount
+    distributed is computed as (current on-hand - new_count), and the item's
+    on-hand quantity is SET to new_count. This lets staff reconcile the
+    physical count and the distribution numbers in a single step.
 
-    Returns the new on-hand quantity (may be negative — caller should warn).
+    The whole read-compute-write happens in one transaction so it's atomic and
+    safe under concurrent access (SQLite serializes writes).
+
+    Returns a tuple (quantity_out, new_count, prev_qty):
+    - quantity_out: computed amount distributed. Can be negative if the new
+      count is higher than the recorded on-hand (e.g. correcting an earlier
+      entry, or stock that was received but not yet entered).
+    - new_count: the on-hand quantity after this update (== the entered count).
+    - prev_qty: the on-hand quantity before this update.
+    Returns None if the item doesn't exist.
     """
     with get_db() as db:
-        # Check if a distribution record already exists for this item on
-        # this day. If so, update it (add to the totals) rather than
-        # creating a duplicate. This handles the common case where staff
-        # enter distributions incrementally throughout the day.
+        row = db.execute(
+            "SELECT quantity FROM items WHERE id = ?", (item_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        prev_qty = row["quantity"]
+        quantity_out = prev_qty - new_count
+
+        # Upsert the distribution record for this item/day. If one already
+        # exists (incremental entry, or a correction), add to its totals
+        # rather than creating a duplicate — same semantics as before, so a
+        # re-count for the same item accumulates correctly. With the absolute
+        # SET below, the stored quantity_out always reflects
+        # (starting on-hand - latest count) as long as no stock was received
+        # in between.
         existing = db.execute(
-            """SELECT id, quantity_out as existing_qty, total_weight as existing_weight
+            """SELECT id, total_weight as existing_weight
                FROM distributions
                WHERE pantry_day_id = ? AND item_id = ?""",
             (pantry_day_id, item_id)
         ).fetchone()
 
         if existing:
-            new_weight = None
+            new_weight = existing["existing_weight"]
             if total_weight is not None:
                 new_weight = (existing["existing_weight"] or 0) + total_weight
-            elif existing["existing_weight"] is not None:
-                new_weight = existing["existing_weight"]
 
             db.execute(
                 """UPDATE distributions
@@ -533,16 +554,15 @@ def record_distribution(pantry_day_id, item_id, quantity_out, total_weight=None)
                 (pantry_day_id, item_id, quantity_out, total_weight)
             )
 
-        # Decrement on-hand quantity. Uses atomic SQL arithmetic — safe under
-        # concurrent access because SQLite serializes writes.
+        # SET on-hand to the counted value (absolute), not a relative
+        # decrement — the count *is* the new truth after a physical inventory.
         db.execute(
             """UPDATE items
-               SET quantity = quantity - ?, updated_at = datetime('now')
+               SET quantity = ?, updated_at = datetime('now')
                WHERE id = ?""",
-            (quantity_out, item_id)
+            (new_count, item_id)
         )
-        row = db.execute("SELECT quantity FROM items WHERE id = ?", (item_id,)).fetchone()
-        return row["quantity"] if row else None
+        return (quantity_out, new_count, prev_qty)
 
 
 def get_distributions_for_day(pantry_day_id):

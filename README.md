@@ -8,7 +8,7 @@ A web-based food pantry inventory tracker with smartphone barcode scanning. Buil
 - **Auto-fill product names** from Open Food Facts API on new barcode scans
 - **Manual entry** for items without barcodes
 - **Inventory tracking** by item, quantity, weight (oz), and source (Purchased / Second Harvest)
-- **Pantry day distributions** — record what was given out, decrement stock
+- **Pantry day distributions** — enter the remaining count after a pantry day; distributed amounts are calculated and stock levels are reconciled in one step
 - **Reports** by date range with CSV export (for grant reporting)
 - **PIN-based access control** with admin and volunteer roles
 - **Rate limiting** on PIN entry to prevent brute-force attacks
@@ -19,9 +19,23 @@ A web-based food pantry inventory tracker with smartphone barcode scanning. Buil
 ```bash
 # Install dependencies
 pip install -r requirements.txt
+```
 
-# Run the development server (HTTP, no HTTPS required for localhost)
+Run the development server (HTTP, no HTTPS required for localhost):
+
+```bash
+# macOS / Linux (bash, zsh)
 SESSION_COOKIE_SECURE=0 python app.py
+```
+
+```powershell
+# Windows (PowerShell)
+$env:SESSION_COOKIE_SECURE=0; python app.py
+```
+
+```bat
+:: Windows (Command Prompt)
+set SESSION_COOKIE_SECURE=0 && python app.py
 ```
 
 Open http://localhost:5000. Default PINs:
@@ -29,6 +43,21 @@ Open http://localhost:5000. Default PINs:
 - **Admin:** `9999`
 
 **Change these immediately** via the Admin > PIN Management page.
+
+## Recording a Pantry Day
+
+Distributions are entered as a **post-pantry inventory count** rather than item-by-item as products go out the door:
+
+1. After the pantry day, go to **Distribute** and pick the date (defaults to today).
+2. For each item, select it and enter the **Remaining Stock Count** — the quantity still on the shelf. Enter `0` if it sold out.
+3. The app calculates `distributed = previous on-hand − your count`, records that distribution for the day, and **sets** the item's on-hand level to your count.
+
+This way the physical recount and the distribution numbers are captured together.
+
+Notes:
+- **Re-counting is safe.** Enter a new count for the same item/day and the distribution total self-corrects to `starting on-hand − latest count`.
+- **A count higher than on-hand** is accepted (it records a negative adjustment) but shows a warning — use it to fix a miscount, not to add new stock.
+- **Receive stock *before* counting.** The distributed figure assumes nothing was received for that item between the start of the pantry day and your count. If you received stock mid-day, enter it on the **Receive** page first, then count.
 
 ## Deployment
 
@@ -70,6 +99,8 @@ The app exposes a standard WSGI `application` callable in `wsgi.py` that both Gu
 | `DEFAULT_VOLUNTEER_PIN` | `1234` | Initial volunteer PIN (first run only) |
 | `DEFAULT_ADMIN_PIN` | `9999` | Initial admin PIN (first run only) |
 | `OFF_API_TIMEOUT` | `5` | Timeout (seconds) for Open Food Facts API |
+| `OFF_USER_AGENT` | `PantryStock/1.0 (food pantry inventory app)` | User-Agent sent to Open Food Facts (they reject generic UAs with 403) |
+| `LOG_BUFFER_SIZE` | `500` | Recent log lines kept in memory for the admin Logs page |
 
 ## Architecture
 

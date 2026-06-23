@@ -61,3 +61,14 @@ OFF_API_URL = "https://world.openfoodfacts.org/api/v0/product/{barcode}.json"
 # Timeout for the external API call in seconds. Volunteers are standing in
 # a pantry scanning items — if the lookup is slow, skip it and let them type.
 OFF_API_TIMEOUT = int(os.environ.get("OFF_API_TIMEOUT", "5"))
+
+# Open Food Facts blocks requests with a generic/unidentified User-Agent
+# (returns 403). Their API policy requires each app to identify itself with
+# a descriptive UA, ideally including a contact. Override via env in prod.
+OFF_USER_AGENT = os.environ.get(
+    "OFF_USER_AGENT", "PantryStock/1.0 (food pantry inventory app)"
+)
+
+# How many recent log lines to keep in memory for the admin Logs page. Older
+# lines are dropped as new ones arrive. Kept in memory only (see app.py).
+LOG_BUFFER_SIZE = int(os.environ.get("LOG_BUFFER_SIZE", "500"))

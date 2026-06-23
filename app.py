@@ -16,9 +16,11 @@ Architecture decisions:
 
 import csv
 import io
+import logging
 import os
 import time
 import requests
+from collections import deque
 from functools import wraps
 from datetime import datetime, timedelta
 
@@ -47,6 +49,48 @@ app.config["SESSION_COOKIE_SAMESITE"] = config.SESSION_COOKIE_SAMESITE
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(
     seconds=config.SESSION_LIFETIME_SECONDS
 )
+
+
+# ---------------------------------------------------------------------------
+# In-memory log buffer for the admin Logs page
+# ---------------------------------------------------------------------------
+
+class RingBufferLogHandler(logging.Handler):
+    """
+    Keeps the most recent log records in memory so the admin Logs page can
+    display them without shelling into the server.
+
+    This is intentionally in-memory only: logs reset when the process
+    restarts, and they are NOT shared across multiple worker processes. For a
+    single-process pantry app that's an acceptable trade-off for zero setup
+    (no log file path, no disk growth, no rotation). If this ever runs under
+    multiple Gunicorn workers, switch to a shared file/handler instead.
+    """
+
+    def __init__(self, capacity):
+        super().__init__()
+        self.records = deque(maxlen=capacity)
+
+    def emit(self, record):
+        try:
+            self.records.append({
+                "time": datetime.fromtimestamp(record.created).strftime(
+                    "%Y-%m-%d %H:%M:%S"
+                ),
+                "level": record.levelname,
+                "message": record.getMessage(),
+            })
+        except Exception:
+            self.handleError(record)
+
+
+log_buffer = RingBufferLogHandler(capacity=config.LOG_BUFFER_SIZE)
+# Capture INFO and above so routine events (e.g. "barcode not found") show up
+# alongside warnings/errors. The logger's level must allow INFO too, otherwise
+# records never reach the handler.
+log_buffer.setLevel(logging.INFO)
+app.logger.addHandler(log_buffer)
+app.logger.setLevel(logging.INFO)
 
 
 # ---------------------------------------------------------------------------
@@ -266,7 +310,8 @@ def _lookup_product_name(barcode):
     """
     try:
         url = config.OFF_API_URL.format(barcode=barcode)
-        resp = requests.get(url, timeout=config.OFF_API_TIMEOUT)
+        headers = {"User-Agent": config.OFF_USER_AGENT}
+        resp = requests.get(url, headers=headers, timeout=config.OFF_API_TIMEOUT)
         if resp.status_code == 200:
             data = resp.json()
             if data.get("status") == 1:
@@ -277,10 +322,20 @@ def _lookup_product_name(barcode):
                     or product.get("generic_name")
                     or None
                 )
-    except (requests.RequestException, ValueError, KeyError):
+            # status != 1 means OFF simply doesn't have this barcode. That's
+            # an expected miss (store brands, new products), not an error.
+            app.logger.info("OFF lookup: barcode %s not found", barcode)
+        else:
+            # A non-200 is a real problem (e.g. 403 from a missing/blocked
+            # User-Agent, 429 rate limiting) and would otherwise be invisible.
+            app.logger.warning(
+                "OFF lookup failed for barcode %s: HTTP %s", barcode, resp.status_code
+            )
+    except (requests.RequestException, ValueError, KeyError) as exc:
         # Network errors, JSON parse errors, missing keys — all non-fatal.
-        # The volunteer can just type the name manually.
-        pass
+        # The volunteer can just type the name manually, but log so genuine
+        # outages don't masquerade as "product not found".
+        app.logger.warning("OFF lookup error for barcode %s: %s", barcode, exc)
     return None
 
 
@@ -401,8 +456,11 @@ def delete_item(item_id):
 @login_required
 def distribute():
     """
-    Pantry day distribution page. Staff enter how much of each item was
-    given out. Quantities are decremented from on-hand inventory.
+    Pantry day distribution page. Staff enter the *remaining* on-hand count
+    of each item after the pantry day (the post-pantry physical inventory).
+    The page computes how much was distributed (previous on-hand - new count)
+    and sets on-hand to the counted value. This reconciles the inventory and
+    records the distribution in one step.
 
     The page defaults to today's date but allows selecting a different date
     (e.g., entering yesterday's numbers the next morning).
@@ -415,28 +473,44 @@ def distribute():
         pantry_day = database.get_or_create_pantry_day(day_date)
 
         item_id = int(request.form["item_id"])
-        quantity_out = int(request.form["quantity_out"])
+        new_count = int(request.form["new_count"])
         weight_str = request.form.get("total_weight", "").strip()
         total_weight = float(weight_str) if weight_str else None
 
-        new_qty = database.record_distribution(
-            pantry_day["id"], item_id, quantity_out, total_weight
+        item = database.get_item_by_id(item_id)
+        if not item:
+            flash("Item not found.", "danger")
+            return redirect(url_for("distribute", date=day_date))
+        item_name = item["name"]
+
+        # Nothing changed and no weight to log — skip the write so we don't
+        # create an empty distribution record or a no-op stock update.
+        if new_count == item["quantity"] and total_weight is None:
+            flash(
+                f"No change for '{item_name}' — the count ({new_count}) "
+                "matches on-hand.",
+                "info"
+            )
+            return redirect(url_for("distribute", date=day_date))
+
+        quantity_out, new_qty, prev_qty = database.record_distribution_by_count(
+            pantry_day["id"], item_id, new_count, total_weight
         )
 
-        item = database.get_item_by_id(item_id)
-        item_name = item["name"] if item else "Unknown"
-
-        if new_qty is not None and new_qty < 0:
+        if quantity_out < 0:
+            # New count exceeds the previous on-hand. Recorded as a negative
+            # distribution (correcting an earlier count, or unentered stock).
             flash(
-                f"Distributed {quantity_out} of '{item_name}'. "
-                f"WARNING: On-hand quantity is now {new_qty} (negative). "
-                "This likely means the physical count doesn't match the system.",
+                f"Count for '{item_name}' ({new_count}) is higher than the "
+                f"previous on-hand ({prev_qty}). Adjusted by {-quantity_out}; "
+                f"on-hand is now {new_qty}. If you received stock, use Receive "
+                "instead.",
                 "warning"
             )
         else:
             flash(
-                f"Distributed {quantity_out} of '{item_name}'. "
-                f"Remaining: {new_qty}.",
+                f"Recorded {quantity_out} distributed of '{item_name}'. "
+                f"On-hand is now {new_qty}.",
                 "success"
             )
         return redirect(url_for("distribute", date=day_date))
@@ -555,6 +629,18 @@ def admin_pins():
     """List all PINs (metadata only — the actual PIN values are hashed)."""
     pins = database.get_all_pins()
     return render_template("admin_pins.html", pins=pins)
+
+
+@app.route("/admin/logs", methods=["GET"])
+@admin_required
+def admin_logs():
+    """
+    Show recent application logs (newest first) from the in-memory buffer.
+    Handy for spotting things like Open Food Facts lookups failing without
+    needing server/console access.
+    """
+    entries = list(reversed(log_buffer.records))
+    return render_template("admin_logs.html", entries=entries)
 
 
 @app.route("/admin/pins/add", methods=["POST"])

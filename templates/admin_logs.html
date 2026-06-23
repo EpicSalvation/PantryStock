@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}Logs — Pantry Tracker{% endblock %}
+
+{% block head %}
+<!--
+    Small inline style block for log-level colouring. Consistent with the
+    rest of the app, which keeps page-specific styling inline rather than
+    bloating the shared stylesheet.
+-->
+<style>
+    .log-table { font-family: monospace; font-size: 0.85rem; }
+    .log-table td { vertical-align: top; }
+    .log-time { white-space: nowrap; color: #666; }
+    .log-level { font-weight: bold; white-space: nowrap; }
+    .log-level-INFO { color: #2563eb; }
+    .log-level-WARNING { color: #b45309; }
+    .log-level-ERROR, .log-level-CRITICAL { color: #b91c1c; }
+    .log-msg { word-break: break-word; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <h1>Application Logs</h1>
+    <a href="{{ url_for('admin_pins') }}" class="btn btn-sm btn-secondary">← PIN Management</a>
+</div>
+
+<div class="section">
+    <p class="help-text">
+        Most recent {{ entries|length }} log line{{ '' if entries|length == 1 else 's' }},
+        newest first. Logs are kept in memory and reset when the server
+        restarts. Refresh the page to see new entries.
+    </p>
+
+    {% if entries %}
+    <div class="table-responsive">
+        <table class="data-table log-table">
+            <thead>
+                <tr>
+                    <th>Time</th>
+                    <th>Level</th>
+                    <th>Message</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for entry in entries %}
+                <tr>
+                    <td class="log-time">{{ entry.time }}</td>
+                    <td class="log-level log-level-{{ entry.level }}">{{ entry.level }}</td>
+                    <td class="log-msg">{{ entry.message }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p>No log entries yet. Activity will appear here as the app runs.</p>
+    {% endif %}
+</div>
+{% endblock %}

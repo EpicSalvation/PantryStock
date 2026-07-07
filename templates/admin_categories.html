@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% block title %}Categories — Pantry Tracker{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <h1>Categories &amp; Target Levels</h1>
+    <a href="{{ url_for('shopping_list') }}" class="btn btn-sm btn-secondary">Shopping List →</a>
+</div>
+
+<div class="section">
+    <p class="help-text">
+        Categories are defined here, not hard-coded. Assign items to a category
+        on the Receive or Edit pages. The <strong>target level</strong> is how
+        many items you want to keep on hand across the whole category — the
+        shopping-list report subtracts current stock from it to tell you how
+        many to buy. A target of 0 keeps the category off the shopping list.
+    </p>
+</div>
+
+<!--
+    Existing categories. Each row is an inline edit form for the name and
+    target level, plus live counts of how many items and how much stock the
+    category currently holds.
+-->
+<div class="section">
+    <h2>Current Categories</h2>
+    {% if categories %}
+    <div class="table-responsive">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Items</th>
+                    <th>On Hand</th>
+                    <th>Edit name &amp; target</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for c in categories %}
+                <tr>
+                    <td>{{ c.item_count }}</td>
+                    <td>{{ c.current_stock }}</td>
+                    <td>
+                        <!--
+                            Whole edit form kept inside a single cell — a <form>
+                            can't legally span <td> boundaries. Name and target
+                            are edited together and saved as one submit.
+                        -->
+                        <form method="POST"
+                              action="{{ url_for('admin_update_category', category_id=c.id) }}"
+                              class="inline-form">
+                            <input type="text" name="name" value="{{ c.name }}"
+                                   required class="input-sm" aria-label="Category name">
+                            <input type="number" name="target_level" min="0"
+                                   value="{{ c.target_level }}"
+                                   inputmode="numeric" class="input-sm"
+                                   aria-label="Target level">
+                            <button type="submit" class="btn btn-sm btn-primary">Save</button>
+                        </form>
+                    </td>
+                    <td class="action-cell">
+                        <form method="POST"
+                              action="{{ url_for('admin_delete_category', category_id=c.id) }}"
+                              onsubmit="return confirm('Delete category {{ c.name }}? Items in it become uncategorised.');"
+                              class="inline-form">
+                            <button type="submit" class="btn btn-sm btn-danger">Delete</button>
+                        </form>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p>No categories yet. Add one below to start setting target levels.</p>
+    {% endif %}
+</div>
+
+<!--
+    Add a new category. Name must be unique; target level defaults to 0.
+-->
+<div class="section">
+    <h2>Add New Category</h2>
+    <form method="POST" action="{{ url_for('admin_add_category') }}">
+        <div class="form-row">
+            <div class="form-group">
+                <label for="name">Name:</label>
+                <input type="text" id="name" name="name"
+                       placeholder="e.g., Canned Vegetables" required>
+            </div>
+            <div class="form-group">
+                <label for="target_level">Target Level:</label>
+                <input type="number" id="target_level" name="target_level"
+                       min="0" value="0" inputmode="numeric">
+            </div>
+        </div>
+        <button type="submit" class="btn btn-primary">Add Category</button>
+    </form>
+</div>
+{% endblock %}

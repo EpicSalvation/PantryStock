@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+{% block title %}Shopping List — Pantry Tracker{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <h1>Shopping List</h1>
+    <div class="header-actions">
+        <a href="{{ url_for('reports') }}" class="btn btn-sm btn-secondary">← Reports</a>
+        {% if session.get('role') == 'admin' %}
+        <a href="{{ url_for('admin_categories') }}" class="btn btn-sm btn-secondary">Edit Targets</a>
+        {% endif %}
+    </div>
+</div>
+
+<div class="section">
+    <p class="help-text">
+        For each category, this compares the target level against current stock
+        (both sources combined) and shows how many items to buy to get back up
+        to target. Set target levels on the
+        {% if session.get('role') == 'admin' %}
+        <a href="{{ url_for('admin_categories') }}">Categories</a> page.
+        {% else %}
+        Categories page (admin).
+        {% endif %}
+    </p>
+</div>
+
+{% if not has_categories %}
+<div class="empty-state">
+    <p>No categories defined yet.</p>
+    {% if session.get('role') == 'admin' %}
+    <p>Add categories and target levels on the
+       <a href="{{ url_for('admin_categories') }}">Categories</a> page to build
+       a shopping list.</p>
+    {% endif %}
+</div>
+{% else %}
+
+<!--
+    Toggle between "only what's needed" (default) and "all categories". The
+    default view hides categories already at or above target so the list is
+    just the actionable buy items.
+-->
+<div class="section">
+    <div class="quick-dates">
+        {% if show_all %}
+        <a href="{{ url_for('shopping_list') }}" class="btn btn-sm btn-secondary">Show only needed</a>
+        {% else %}
+        <a href="{{ url_for('shopping_list', show_all=1) }}" class="btn btn-sm btn-secondary">Show all categories</a>
+        {% endif %}
+        <a href="{{ url_for('shopping_list_csv') }}" class="btn btn-sm btn-secondary">Export as CSV</a>
+    </div>
+</div>
+
+{% set visible = rows if show_all else rows | selectattr('needed', 'greaterthan', 0) | list %}
+
+{% if visible %}
+<div class="section">
+    <div class="table-responsive">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Category</th>
+                    <th>Target</th>
+                    <th>On Hand</th>
+                    <th>Need to Buy</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in visible %}
+                <tr>
+                    <td>{{ row.name }}</td>
+                    <td>{{ row.target_level }}</td>
+                    <td>{{ row.current_stock }}</td>
+                    <td class="{% if row.needed > 0 %}qty-warning{% endif %}">
+                        <strong>{{ row.needed }}</strong>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% else %}
+<div class="empty-state">
+    <p>Every category is at or above its target level. Nothing to buy. 🎉</p>
+</div>
+{% endif %}
+{% endif %}
+{% endblock %}

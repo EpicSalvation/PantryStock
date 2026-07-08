@@ -98,11 +98,29 @@ def init_db():
         )
 
     with get_db() as db:
+        # --- Categories ---
+        # Categories are defined in the app (not hard-coded) so the pantry can
+        # organise items however they like — "Canned Vegetables", "Pasta",
+        # "Baby Food", etc. Each category carries a target_level: the number of
+        # items the pantry wants to keep on hand across that category. The
+        # shopping-list report compares current stock against this target to
+        # work out how much to buy.
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS categories (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                target_level INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+        """)
+
         # --- Items table ---
         # Each row is a unique (barcode, source) combination. Two rows can
         # share the same barcode if one is "Purchased" and the other is
         # "Second Harvest" — the pantry needs to track these separately for
-        # reporting to funders.
+        # reporting to funders. Those two rows are treated as the *same
+        # logical product* for grouping, rollover deductions, and category
+        # totals (matched by barcode, or by name when there's no barcode).
         #
         # barcode is nullable because donated items (e.g., homemade snack
         # packs) won't have one. For those, we generate a placeholder ID
@@ -112,6 +130,9 @@ def init_db():
         # pantry items are labeled in oz; lbs can be derived by dividing
         # by 16 in reports. Nullable because not all items have a
         # meaningful weight (e.g., "1 box of assorted canned goods").
+        #
+        # category_id is nullable — an item may be uncategorised. ON DELETE
+        # SET NULL so removing a category doesn't destroy inventory rows.
         db.execute("""
             CREATE TABLE IF NOT EXISTS items (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -120,10 +141,22 @@ def init_db():
                 quantity INTEGER NOT NULL DEFAULT 0,
                 weight_per_unit REAL,
                 source TEXT NOT NULL CHECK(source IN ('Purchased', 'Second Harvest')),
+                category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL,
                 created_at TEXT NOT NULL DEFAULT (datetime('now')),
                 updated_at TEXT NOT NULL DEFAULT (datetime('now'))
             )
         """)
+
+        # Migration for databases created before category_id existed. SQLite
+        # can't do "ADD COLUMN IF NOT EXISTS", so we attempt it and swallow the
+        # "duplicate column" error on databases that already have it.
+        try:
+            db.execute(
+                "ALTER TABLE items ADD COLUMN category_id INTEGER "
+                "REFERENCES categories(id) ON DELETE SET NULL"
+            )
+        except sqlite3.OperationalError:
+            pass
 
         # Unique constraint on (barcode, source) — but only when barcode is
         # not null. SQLite treats each NULL as distinct, so this naturally
@@ -362,10 +395,17 @@ def is_ip_locked_out(ip):
 # ---------------------------------------------------------------------------
 
 def get_all_items():
-    """Return all inventory items, ordered by name for easy scanning."""
+    """
+    Return all inventory items, ordered by name for easy scanning. Each row
+    includes the resolved category name (or NULL) via a LEFT JOIN so the
+    inventory list can show it without a second query.
+    """
     with get_db() as db:
         return db.execute(
-            "SELECT * FROM items ORDER BY name, source"
+            """SELECT i.*, c.name AS category_name
+               FROM items i
+               LEFT JOIN categories c ON i.category_id = c.id
+               ORDER BY i.name, i.source"""
         ).fetchall()
 
 
@@ -373,7 +413,11 @@ def get_item_by_id(item_id):
     """Return a single item by primary key, or None."""
     with get_db() as db:
         return db.execute(
-            "SELECT * FROM items WHERE id = ?", (item_id,)
+            """SELECT i.*, c.name AS category_name
+               FROM items i
+               LEFT JOIN categories c ON i.category_id = c.id
+               WHERE i.id = ?""",
+            (item_id,)
         ).fetchone()
 
 
@@ -401,33 +445,33 @@ def search_items_by_name(query):
         ).fetchall()
 
 
-def create_item(name, barcode, quantity, weight_per_unit, source):
+def create_item(name, barcode, quantity, weight_per_unit, source, category_id=None):
     """
     Insert a new item. Returns the new item's ID.
 
-    barcode and weight_per_unit can be None. If barcode is provided and
-    a row with that (barcode, source) already exists, SQLite's unique
-    index will raise an IntegrityError — the caller should catch that
+    barcode, weight_per_unit and category_id can be None. If barcode is
+    provided and a row with that (barcode, source) already exists, SQLite's
+    unique index will raise an IntegrityError — the caller should catch that
     and redirect to the "add to existing" flow.
     """
     with get_db() as db:
         cursor = db.execute(
-            """INSERT INTO items (name, barcode, quantity, weight_per_unit, source)
-               VALUES (?, ?, ?, ?, ?)""",
-            (name, barcode or None, quantity, weight_per_unit, source)
+            """INSERT INTO items (name, barcode, quantity, weight_per_unit, source, category_id)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (name, barcode or None, quantity, weight_per_unit, source, category_id)
         )
         return cursor.lastrowid
 
 
-def update_item(item_id, name, barcode, quantity, weight_per_unit, source):
+def update_item(item_id, name, barcode, quantity, weight_per_unit, source, category_id=None):
     """Update all fields on an existing item."""
     with get_db() as db:
         db.execute(
             """UPDATE items
                SET name = ?, barcode = ?, quantity = ?, weight_per_unit = ?,
-                   source = ?, updated_at = datetime('now')
+                   source = ?, category_id = ?, updated_at = datetime('now')
                WHERE id = ?""",
-            (name, barcode or None, quantity, weight_per_unit, source, item_id)
+            (name, barcode or None, quantity, weight_per_unit, source, category_id, item_id)
         )
 
 
@@ -463,6 +507,186 @@ def delete_item(item_id):
 
 
 # ---------------------------------------------------------------------------
+# Categories
+# ---------------------------------------------------------------------------
+
+def get_all_categories():
+    """
+    Return all categories with a live count of how many items each holds and
+    the current total on-hand stock across those items (both sources). Ordered
+    by name for a stable admin list.
+    """
+    with get_db() as db:
+        return db.execute(
+            """SELECT c.id, c.name, c.target_level, c.created_at,
+                      COUNT(i.id) AS item_count,
+                      COALESCE(SUM(i.quantity), 0) AS current_stock
+               FROM categories c
+               LEFT JOIN items i ON i.category_id = c.id
+               GROUP BY c.id
+               ORDER BY c.name"""
+        ).fetchall()
+
+
+def get_category(category_id):
+    """Return a single category by id, or None."""
+    with get_db() as db:
+        return db.execute(
+            "SELECT * FROM categories WHERE id = ?", (category_id,)
+        ).fetchone()
+
+
+def add_category(name, target_level):
+    """Create a category. Returns the new id. Name must be unique."""
+    with get_db() as db:
+        cursor = db.execute(
+            "INSERT INTO categories (name, target_level) VALUES (?, ?)",
+            (name, target_level)
+        )
+        return cursor.lastrowid
+
+
+def update_category(category_id, name, target_level):
+    """Rename a category and/or change its target level."""
+    with get_db() as db:
+        db.execute(
+            "UPDATE categories SET name = ?, target_level = ? WHERE id = ?",
+            (name, target_level, category_id)
+        )
+
+
+def delete_category(category_id):
+    """
+    Delete a category. Items previously in it keep existing — their
+    category_id is set to NULL by the ON DELETE SET NULL foreign key, so no
+    inventory is lost, the items just become uncategorised.
+    """
+    with get_db() as db:
+        db.execute("DELETE FROM categories WHERE id = ?", (category_id,))
+
+
+# ---------------------------------------------------------------------------
+# Logical product grouping (source rollover)
+# ---------------------------------------------------------------------------
+#
+# Storage keeps one row per (item, source), but for distribution the pantry
+# thinks in terms of a single physical product whose stock happens to come
+# from two sources. Two rows are the "same product" when they share a barcode,
+# or — for donated items without one — when they share an exact name. These
+# helpers collapse the rows into products and split a deduction across the
+# sources, Second Harvest first by default, rolling the overflow into the
+# other source.
+
+def _group_key(row):
+    """
+    Key that identifies which logical product an item row belongs to.
+    Barcode when present (a scanned product), otherwise the name (donated
+    items without a barcode). The name is lowercased so casing differences
+    don't split a product in two.
+    """
+    if row["barcode"]:
+        return ("barcode", row["barcode"])
+    return ("name", (row["name"] or "").lower())
+
+
+def get_item_groups():
+    """
+    Return inventory collapsed into logical products for the distribute page.
+
+    Each group is a dict:
+        {
+          "rep_id": <id of a representative row to pass back in the form>,
+          "name": <display name>,
+          "barcode": <barcode or None>,
+          "category_name": <category or None>,
+          "total_quantity": <sum across sources>,
+          "sources": {"Second Harvest": qty, "Purchased": qty},
+        }
+
+    Groups are ordered by name. The representative id lets the form identify
+    the product with a single value; the server re-derives the full group
+    from it when recording a distribution.
+    """
+    items = get_all_items()
+    groups = {}
+    for row in items:
+        key = _group_key(row)
+        g = groups.get(key)
+        if g is None:
+            g = {
+                "rep_id": row["id"],
+                "name": row["name"],
+                "barcode": row["barcode"],
+                "category_name": row["category_name"],
+                "total_quantity": 0,
+                "sources": {},
+            }
+            groups[key] = g
+        g["total_quantity"] += row["quantity"]
+        # Sum in case name-matching ever yields two rows of the same source.
+        g["sources"][row["source"]] = g["sources"].get(row["source"], 0) + row["quantity"]
+        # Prefer a Second Harvest row as the representative so the default
+        # deduction source is always resolvable from rep_id alone.
+        if row["source"] == "Second Harvest":
+            g["rep_id"] = row["id"]
+    return sorted(groups.values(), key=lambda g: g["name"].lower())
+
+
+def _get_group_rows(db, item):
+    """
+    Given one item row, return every row in its logical product group,
+    ordered Second Harvest first then Purchased for stable allocation.
+    """
+    if item["barcode"]:
+        rows = db.execute(
+            "SELECT * FROM items WHERE barcode = ?", (item["barcode"],)
+        ).fetchall()
+    else:
+        rows = db.execute(
+            "SELECT * FROM items WHERE barcode IS NULL AND lower(name) = ?",
+            ((item["name"] or "").lower(),)
+        ).fetchall()
+    order = {"Second Harvest": 0, "Purchased": 1}
+    return sorted(rows, key=lambda r: order.get(r["source"], 2))
+
+
+def _allocate_deduction(distributed, ordered_rows):
+    """
+    Split a total `distributed` quantity across the group's rows, which are
+    already ordered by deduction priority (highest priority first).
+
+    Returns a list of [row, quantity_out] pairs.
+
+    - When distributed > 0: take from each row up to its on-hand, spilling the
+      remainder into the next row. The last (lowest-priority) row absorbs
+      whatever is left, so it can go negative if the whole product was
+      over-distributed — matching the existing "counts can exceed on-hand"
+      behaviour, which the caller surfaces as a warning.
+    - When distributed <= 0 (a correction that *adds* stock back, or no
+      change): the whole amount goes onto the highest-priority row.
+    """
+    allocations = [[row, 0] for row in ordered_rows]
+    if not allocations:
+        return allocations
+    if distributed <= 0:
+        allocations[0][1] = distributed
+        return allocations
+
+    remaining = distributed
+    last = len(allocations) - 1
+    for idx, pair in enumerate(allocations):
+        row = pair[0]
+        if idx == last:
+            pair[1] = remaining
+            remaining = 0
+        else:
+            take = min(remaining, max(row["quantity"], 0))
+            pair[1] = take
+            remaining -= take
+    return allocations
+
+
+# ---------------------------------------------------------------------------
 # Pantry days and distributions
 # ---------------------------------------------------------------------------
 
@@ -494,74 +718,111 @@ def list_pantry_days():
         ).fetchall()
 
 
-def record_distribution_by_count(pantry_day_id, item_id, new_count, total_weight=None):
+def _upsert_distribution(db, pantry_day_id, item_id, quantity_out, total_weight):
     """
-    Record a distribution by entering the *remaining* on-hand count after a
-    pantry day (i.e. the post-pantry physical inventory). The amount
-    distributed is computed as (current on-hand - new_count), and the item's
-    on-hand quantity is SET to new_count. This lets staff reconcile the
-    physical count and the distribution numbers in a single step.
+    Insert or accumulate a distribution record for one item on one pantry day.
+
+    If a record already exists (incremental entry or a correction), add to its
+    totals rather than creating a duplicate. Skips writing entirely when there
+    is nothing to record (zero quantity and no weight) so we don't litter the
+    day with empty rows for the non-deducted source of a product.
+    """
+    if quantity_out == 0 and not total_weight:
+        return
+    existing = db.execute(
+        """SELECT id, total_weight AS existing_weight
+           FROM distributions
+           WHERE pantry_day_id = ? AND item_id = ?""",
+        (pantry_day_id, item_id)
+    ).fetchone()
+
+    if existing:
+        new_weight = existing["existing_weight"]
+        if total_weight is not None:
+            new_weight = (existing["existing_weight"] or 0) + total_weight
+        db.execute(
+            """UPDATE distributions
+               SET quantity_out = quantity_out + ?, total_weight = ?
+               WHERE id = ?""",
+            (quantity_out, new_weight, existing["id"])
+        )
+    else:
+        db.execute(
+            """INSERT INTO distributions (pantry_day_id, item_id, quantity_out, total_weight)
+               VALUES (?, ?, ?, ?)""",
+            (pantry_day_id, item_id, quantity_out, total_weight)
+        )
+
+
+def record_distribution_by_count(pantry_day_id, rep_item_id, new_count,
+                                 priority_source="Second Harvest", total_weight=None):
+    """
+    Record a distribution for a whole *product* by entering its remaining
+    on-hand count after a pantry day (the post-pantry physical inventory).
+
+    A product may hold stock from two sources (Second Harvest + Purchased) that
+    sit mixed on the shelf, so the count is entered once for the product as a
+    whole. The amount distributed is computed as (combined on-hand - new_count)
+    and then deducted from the sources one at a time: `priority_source` first
+    (Second Harvest by default), rolling any overflow into the other source.
+    This keeps donated (Second Harvest) stock drawn down first while still
+    reconciling the physical count in a single step.
+
+    A separate distribution record is written per source so grant reports keep
+    their by-source breakdown. total_weight, if given, is split across the
+    sources in proportion to how much each contributed.
 
     The whole read-compute-write happens in one transaction so it's atomic and
     safe under concurrent access (SQLite serializes writes).
 
     Returns a tuple (quantity_out, new_count, prev_qty):
-    - quantity_out: computed amount distributed. Can be negative if the new
-      count is higher than the recorded on-hand (e.g. correcting an earlier
-      entry, or stock that was received but not yet entered).
-    - new_count: the on-hand quantity after this update (== the entered count).
-    - prev_qty: the on-hand quantity before this update.
-    Returns None if the item doesn't exist.
+    - quantity_out: total amount distributed across the product. Negative if
+      the new count exceeds combined on-hand (a correction that adds stock).
+    - new_count: the product's combined on-hand after this update.
+    - prev_qty: the product's combined on-hand before this update.
+    Returns None if the representative item doesn't exist.
     """
     with get_db() as db:
-        row = db.execute(
-            "SELECT quantity FROM items WHERE id = ?", (item_id,)
+        rep = db.execute(
+            "SELECT * FROM items WHERE id = ?", (rep_item_id,)
         ).fetchone()
-        if row is None:
+        if rep is None:
             return None
-        prev_qty = row["quantity"]
+
+        rows = _get_group_rows(db, rep)
+        # Order rows so the chosen priority source is drawn down first.
+        ordered = sorted(
+            rows, key=lambda r: 0 if r["source"] == priority_source else 1
+        )
+        prev_qty = sum(r["quantity"] for r in ordered)
         quantity_out = prev_qty - new_count
 
-        # Upsert the distribution record for this item/day. If one already
-        # exists (incremental entry, or a correction), add to its totals
-        # rather than creating a duplicate — same semantics as before, so a
-        # re-count for the same item accumulates correctly. With the absolute
-        # SET below, the stored quantity_out always reflects
-        # (starting on-hand - latest count) as long as no stock was received
-        # in between.
-        existing = db.execute(
-            """SELECT id, total_weight as existing_weight
-               FROM distributions
-               WHERE pantry_day_id = ? AND item_id = ?""",
-            (pantry_day_id, item_id)
-        ).fetchone()
+        allocations = _allocate_deduction(quantity_out, ordered)
 
-        if existing:
-            new_weight = existing["existing_weight"]
+        # Split weight in proportion to each source's positive contribution.
+        positive_total = sum(q for _, q in allocations if q > 0)
+
+        for row, qty_out in allocations:
+            weight_share = None
             if total_weight is not None:
-                new_weight = (existing["existing_weight"] or 0) + total_weight
+                if positive_total > 0:
+                    weight_share = total_weight * (qty_out / positive_total) if qty_out > 0 else None
+                else:
+                    # No positive deductions (a pure add-back) — attach the
+                    # whole weight to the priority row so it isn't lost.
+                    weight_share = total_weight if row["id"] == ordered[0]["id"] else None
 
+            _upsert_distribution(db, pantry_day_id, row["id"], qty_out, weight_share)
+
+            # SET on-hand to (previous - what left this source). The product's
+            # combined total then equals the entered count.
             db.execute(
-                """UPDATE distributions
-                   SET quantity_out = quantity_out + ?, total_weight = ?
+                """UPDATE items
+                   SET quantity = quantity - ?, updated_at = datetime('now')
                    WHERE id = ?""",
-                (quantity_out, new_weight, existing["id"])
-            )
-        else:
-            db.execute(
-                """INSERT INTO distributions (pantry_day_id, item_id, quantity_out, total_weight)
-                   VALUES (?, ?, ?, ?)""",
-                (pantry_day_id, item_id, quantity_out, total_weight)
+                (qty_out, row["id"])
             )
 
-        # SET on-hand to the counted value (absolute), not a relative
-        # decrement — the count *is* the new truth after a physical inventory.
-        db.execute(
-            """UPDATE items
-               SET quantity = ?, updated_at = datetime('now')
-               WHERE id = ?""",
-            (new_count, item_id)
-        )
         return (quantity_out, new_count, prev_qty)
 
 
@@ -628,3 +889,39 @@ def get_report_summary(start_date, end_date):
                ORDER BY i.source""",
             (start_date, end_date)
         ).fetchall()
+
+
+def get_shopping_list():
+    """
+    Build the shopping-list report: for each category, compare current stock
+    (summed across all items in it, both sources) against its target level and
+    report the shortfall.
+
+    Returns a list of dicts ordered by name:
+        {"id", "name", "target_level", "current_stock", "needed"}
+    where `needed` = max(0, target_level - current_stock). Categories that are
+    already at or above target report needed = 0; the UI can choose to hide
+    them. Categories with a target_level of 0 have effectively opted out of the
+    shopping list (needed will always be 0).
+    """
+    with get_db() as db:
+        rows = db.execute(
+            """SELECT c.id, c.name, c.target_level,
+                      COALESCE(SUM(i.quantity), 0) AS current_stock
+               FROM categories c
+               LEFT JOIN items i ON i.category_id = c.id
+               GROUP BY c.id
+               ORDER BY c.name"""
+        ).fetchall()
+
+    result = []
+    for row in rows:
+        needed = row["target_level"] - row["current_stock"]
+        result.append({
+            "id": row["id"],
+            "name": row["name"],
+            "target_level": row["target_level"],
+            "current_stock": row["current_stock"],
+            "needed": needed if needed > 0 else 0,
+        })
+    return result

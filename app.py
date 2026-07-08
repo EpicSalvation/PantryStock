@@ -145,6 +145,21 @@ def admin_required(f):
     return decorated
 
 
+def _parse_category_id(raw):
+    """
+    Normalise a category_id coming from a form <select>. The blank option
+    ("Uncategorised") posts an empty string, which we map to None so the item
+    is stored without a category. Anything non-numeric also falls back to None
+    rather than raising, since a stray value shouldn't 500 the request.
+    """
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
 def get_client_ip():
     """
     Get the real client IP, accounting for reverse proxies. In production,
@@ -379,13 +394,16 @@ def receive():
             item_barcode = request.form.get("barcode", "").strip() or None
             quantity = int(request.form["quantity"])
             source = request.form["source"]
+            category_id = _parse_category_id(request.form.get("category_id"))
 
             # weight_per_unit is optional — parse it if provided.
             weight_str = request.form.get("weight_per_unit", "").strip()
             weight = float(weight_str) if weight_str else None
 
             try:
-                item_id = database.create_item(name, item_barcode, quantity, weight, source)
+                item_id = database.create_item(
+                    name, item_barcode, quantity, weight, source, category_id
+                )
                 flash(f"Created '{name}' with quantity {quantity}.", "success")
                 return redirect(url_for("index"))
             except Exception as e:
@@ -406,6 +424,7 @@ def receive():
         barcode=barcode,
         product_name=product_name,
         existing_items=existing_items,
+        categories=database.get_all_categories(),
     )
 
 
@@ -427,14 +446,17 @@ def edit_item(item_id):
         barcode = request.form.get("barcode", "").strip() or None
         quantity = int(request.form["quantity"])
         source = request.form["source"]
+        category_id = _parse_category_id(request.form.get("category_id"))
         weight_str = request.form.get("weight_per_unit", "").strip()
         weight = float(weight_str) if weight_str else None
 
-        database.update_item(item_id, name, barcode, quantity, weight, source)
+        database.update_item(item_id, name, barcode, quantity, weight, source, category_id)
         flash(f"Updated '{name}'.", "success")
         return redirect(url_for("index"))
 
-    return render_template("edit_item.html", item=item)
+    return render_template(
+        "edit_item.html", item=item, categories=database.get_all_categories()
+    )
 
 
 @app.route("/item/<int:item_id>/delete", methods=["POST"])
@@ -472,8 +494,13 @@ def distribute():
         day_date = request.form["day_date"]
         pantry_day = database.get_or_create_pantry_day(day_date)
 
+        # item_id is a *representative* row of the product group; the count is
+        # entered for the whole product (both sources combined).
         item_id = int(request.form["item_id"])
         new_count = int(request.form["new_count"])
+        priority_source = request.form.get("priority_source", "Second Harvest")
+        if priority_source not in ("Second Harvest", "Purchased"):
+            priority_source = "Second Harvest"
         weight_str = request.form.get("total_weight", "").strip()
         total_weight = float(weight_str) if weight_str else None
 
@@ -483,9 +510,16 @@ def distribute():
             return redirect(url_for("distribute", date=day_date))
         item_name = item["name"]
 
-        # Nothing changed and no weight to log — skip the write so we don't
-        # create an empty distribution record or a no-op stock update.
-        if new_count == item["quantity"] and total_weight is None:
+        # Combined on-hand across the product's sources. Nothing changed and no
+        # weight to log — skip the write so we don't create empty records. The
+        # posted item_id is a group representative, so matching on rep_id gives
+        # us the product's combined total.
+        group = next(
+            (g for g in database.get_item_groups() if g["rep_id"] == item_id),
+            None
+        )
+        combined_qty = group["total_quantity"] if group else item["quantity"]
+        if new_count == combined_qty and total_weight is None:
             flash(
                 f"No change for '{item_name}' — the count ({new_count}) "
                 "matches on-hand.",
@@ -494,12 +528,13 @@ def distribute():
             return redirect(url_for("distribute", date=day_date))
 
         quantity_out, new_qty, prev_qty = database.record_distribution_by_count(
-            pantry_day["id"], item_id, new_count, total_weight
+            pantry_day["id"], item_id, new_count, priority_source, total_weight
         )
 
         if quantity_out < 0:
-            # New count exceeds the previous on-hand. Recorded as a negative
-            # distribution (correcting an earlier count, or unentered stock).
+            # New count exceeds the previous combined on-hand. Recorded as a
+            # negative distribution (correcting an earlier count, or unentered
+            # stock) and added back onto the priority source.
             flash(
                 f"Count for '{item_name}' ({new_count}) is higher than the "
                 f"previous on-hand ({prev_qty}). Adjusted by {-quantity_out}; "
@@ -509,19 +544,19 @@ def distribute():
             )
         else:
             flash(
-                f"Recorded {quantity_out} distributed of '{item_name}'. "
-                f"On-hand is now {new_qty}.",
+                f"Recorded {quantity_out} distributed of '{item_name}' "
+                f"({priority_source} first). On-hand is now {new_qty}.",
                 "success"
             )
         return redirect(url_for("distribute", date=day_date))
 
-    items = database.get_all_items()
+    groups = database.get_item_groups()
     pantry_day = database.get_or_create_pantry_day(selected_date)
     distributions = database.get_distributions_for_day(pantry_day["id"])
 
     return render_template(
         "distribute.html",
-        items=items,
+        groups=groups,
         selected_date=selected_date,
         pantry_day=pantry_day,
         distributions=distributions,
@@ -619,6 +654,50 @@ def reports_csv():
     return response
 
 
+@app.route("/reports/shopping-list", methods=["GET"])
+@login_required
+def shopping_list():
+    """
+    Shopping-list report. For each category, compares current stock against the
+    category's target level and shows how many items are needed to get back up
+    to target. This turns the pantry's target levels into an actionable buy
+    list. `show_all` reveals categories already at/above target too.
+    """
+    rows = database.get_shopping_list()
+    show_all = request.args.get("show_all") == "1"
+    return render_template(
+        "shopping_list.html",
+        rows=rows,
+        show_all=show_all,
+        has_categories=bool(rows),
+    )
+
+
+@app.route("/reports/shopping-list/csv")
+@login_required
+def shopping_list_csv():
+    """Export the shopping list as CSV for printing or sharing."""
+    rows = database.get_shopping_list()
+
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["Pantry Shopping List"])
+    writer.writerow([f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M')}"])
+    writer.writerow([])
+    writer.writerow(["Category", "Target Level", "Current Stock", "Needed"])
+    for row in rows:
+        writer.writerow([
+            row["name"], row["target_level"], row["current_stock"], row["needed"]
+        ])
+
+    response = make_response(output.getvalue())
+    response.headers["Content-Type"] = "text/csv; charset=utf-8"
+    response.headers["Content-Disposition"] = (
+        "attachment; filename=pantry_shopping_list.csv"
+    )
+    return response
+
+
 # ---------------------------------------------------------------------------
 # Admin routes — PIN management
 # ---------------------------------------------------------------------------
@@ -698,6 +777,87 @@ def admin_delete_pin(pin_id):
     database.delete_pin(pin_id)
     flash("PIN deleted.", "success")
     return redirect(url_for("admin_pins"))
+
+
+# ---------------------------------------------------------------------------
+# Admin routes — category management
+# ---------------------------------------------------------------------------
+
+def _parse_target_level(raw):
+    """Parse a target-level form value into a non-negative int (default 0)."""
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return 0
+    return value if value >= 0 else 0
+
+
+@app.route("/admin/categories", methods=["GET"])
+@admin_required
+def admin_categories():
+    """
+    Manage categories and their target levels. Categories are defined here
+    rather than hard-coded, and their target levels feed the shopping-list
+    report.
+    """
+    categories = database.get_all_categories()
+    return render_template("admin_categories.html", categories=categories)
+
+
+@app.route("/admin/categories/add", methods=["POST"])
+@admin_required
+def admin_add_category():
+    """Create a new category with a target level."""
+    name = request.form.get("name", "").strip()
+    target_level = _parse_target_level(request.form.get("target_level"))
+
+    if not name:
+        flash("Category name cannot be empty.", "danger")
+        return redirect(url_for("admin_categories"))
+
+    try:
+        database.add_category(name, target_level)
+        flash(f"Added category '{name}'.", "success")
+    except Exception as e:
+        if "UNIQUE" in str(e).upper():
+            flash(f"A category named '{name}' already exists.", "warning")
+        else:
+            raise
+    return redirect(url_for("admin_categories"))
+
+
+@app.route("/admin/categories/<int:category_id>/update", methods=["POST"])
+@admin_required
+def admin_update_category(category_id):
+    """Rename a category and/or change its target level."""
+    name = request.form.get("name", "").strip()
+    target_level = _parse_target_level(request.form.get("target_level"))
+
+    if not name:
+        flash("Category name cannot be empty.", "danger")
+        return redirect(url_for("admin_categories"))
+
+    try:
+        database.update_category(category_id, name, target_level)
+        flash("Category updated.", "success")
+    except Exception as e:
+        if "UNIQUE" in str(e).upper():
+            flash(f"A category named '{name}' already exists.", "warning")
+        else:
+            raise
+    return redirect(url_for("admin_categories"))
+
+
+@app.route("/admin/categories/<int:category_id>/delete", methods=["POST"])
+@admin_required
+def admin_delete_category(category_id):
+    """
+    Delete a category. Items in it are not deleted — they become uncategorised
+    (category_id set to NULL by the foreign key).
+    """
+    database.delete_category(category_id)
+    flash("Category deleted. Items in it are now uncategorised.", "success")
+    return redirect(url_for("admin_categories"))
 
 
 # ---------------------------------------------------------------------------

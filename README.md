@@ -8,8 +8,11 @@ A web-based food pantry inventory tracker with smartphone barcode scanning. Buil
 - **Auto-fill product names** from Open Food Facts API on new barcode scans
 - **Manual entry** for items without barcodes
 - **Inventory tracking** by item, quantity, weight (oz), and source (Purchased / Second Harvest)
+- **Source rollover on distribution** — the same product's Second Harvest and Purchased stock are tracked separately but drawn down together: deductions come out of Second Harvest first and roll over into Purchased automatically (the priority is switchable per entry)
+- **Categories & target levels** — define your own categories in the app, assign items to them, and set a target stock level per category
 - **Pantry day distributions** — enter the remaining count after a pantry day; distributed amounts are calculated and stock levels are reconciled in one step
 - **Reports** by date range with CSV export (for grant reporting)
+- **Shopping-list report** — compares current stock against category target levels and tells you how many items to buy in each category
 - **PIN-based access control** with admin and volunteer roles
 - **Rate limiting** on PIN entry to prevent brute-force attacks
 - **Multi-device concurrency** — multiple volunteers can scan simultaneously
@@ -49,15 +52,31 @@ Open http://localhost:5000. Default PINs:
 Distributions are entered as a **post-pantry inventory count** rather than item-by-item as products go out the door:
 
 1. After the pantry day, go to **Distribute** and pick the date (defaults to today).
-2. For each item, select it and enter the **Remaining Stock Count** — the quantity still on the shelf. Enter `0` if it sold out.
-3. The app calculates `distributed = previous on-hand − your count`, records that distribution for the day, and **sets** the item's on-hand level to your count.
+2. For each **product**, select it and enter the **Remaining Stock Count** — the quantity still on the shelf across *both* sources. Enter `0` if it sold out.
+3. The app calculates `distributed = previous combined on-hand − your count`, records that distribution for the day, and updates the product's on-hand level to your count.
 
 This way the physical recount and the distribution numbers are captured together.
 
+### Source rollover (Second Harvest first)
+
+A product can hold stock from two sources — donated **Second Harvest** stock and **Purchased** stock — which usually sit mixed on the shelf. When you enter one combined count, the app splits the resulting deduction across the sources:
+
+- It draws down **Second Harvest first**, then rolls any overflow into **Purchased**. So if a product has 8 Second Harvest + 5 Purchased on hand and you count 3 remaining (10 distributed), it records 8 out of Second Harvest and 2 out of Purchased.
+- Use the **"Deduct from first"** selector on the Distribute page to flip the priority to **Purchased first** for that entry.
+- The two sources are treated as the same product when they **share a barcode**, or — for donated items without a barcode — when they **share the same name**. Each source still gets its own distribution record, so grant reports keep their by-source breakdown.
+
 Notes:
-- **Re-counting is safe.** Enter a new count for the same item/day and the distribution total self-corrects to `starting on-hand − latest count`.
-- **A count higher than on-hand** is accepted (it records a negative adjustment) but shows a warning — use it to fix a miscount, not to add new stock.
-- **Receive stock *before* counting.** The distributed figure assumes nothing was received for that item between the start of the pantry day and your count. If you received stock mid-day, enter it on the **Receive** page first, then count.
+- **Re-counting is safe.** Enter a new count for the same product/day and the distribution total self-corrects to `starting combined on-hand − latest count`.
+- **A count higher than on-hand** is accepted (it records a negative adjustment, added back onto the priority source) but shows a warning — use it to fix a miscount, not to add new stock.
+- **Receive stock *before* counting.** The distributed figure assumes nothing was received for that product between the start of the pantry day and your count. If you received stock mid-day, enter it on the **Receive** page first, then count.
+
+## Categories, Target Levels & Shopping List
+
+Categories are **defined in the app**, not hard-coded:
+
+1. An admin opens **Categories** and adds categories (e.g. "Canned Vegetables", "Pasta"), each with a **target level** — the total number of items you want to keep on hand across that category.
+2. Volunteers assign items to a category on the **Receive** and **Edit** pages. Deleting a category doesn't delete its items — they just become uncategorised.
+3. The **Shopping List** report sums each category's current stock (both sources) and subtracts it from the target to show how many items to buy. It defaults to showing only categories below target, with a toggle to show all and a CSV export.
 
 ## Deployment
 

@@ -42,6 +42,9 @@
             <div class="item-qty {% if item.quantity <= 0 %}qty-warning{% elif item.quantity <= 5 %}qty-low{% endif %}">
                 Qty: <strong>{{ item.quantity }}</strong>
             </div>
+            {% if item.category_name %}
+            <div class="item-category">Category: {{ item.category_name }}</div>
+            {% endif %}
             {% if item.barcode %}
             <div class="item-barcode">Barcode: {{ item.barcode }}</div>
             {% endif %}

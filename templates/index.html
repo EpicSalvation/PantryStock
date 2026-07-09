@@ -11,6 +11,38 @@
 </div>
 
 <!--
+    At-a-glance panel. Each tile links to the page where you'd act on it, so
+    the dashboard doubles as navigation: below-target → shopping list,
+    expiring → expiration report, last pantry day → its printable summary.
+-->
+<div class="dash-tiles">
+    <div class="dash-tile">
+        <span class="dash-value">{{ dashboard.total_on_hand }}</span>
+        <span class="dash-label">items on hand</span>
+    </div>
+    <a class="dash-tile {% if dashboard.below_target > 0 %}dash-attention{% endif %}"
+       href="{{ url_for('shopping_list') }}">
+        <span class="dash-value">{{ dashboard.below_target }}</span>
+        <span class="dash-label">categories below target</span>
+    </a>
+    <a class="dash-tile {% if dashboard.expired > 0 %}dash-alert{% elif dashboard.expiring > 0 %}dash-attention{% endif %}"
+       href="{{ url_for('expiring') }}">
+        <span class="dash-value">{{ dashboard.expired + dashboard.expiring }}</span>
+        <span class="dash-label">
+            expiring within {{ dashboard.expiring_days }} days{% if dashboard.expired > 0 %} ({{ dashboard.expired }} already expired){% endif %}
+        </span>
+    </a>
+    {% if dashboard.last_day %}
+    <a class="dash-tile" href="{{ url_for('day_summary', day_date=dashboard.last_day.day_date) }}">
+        <span class="dash-value">{{ dashboard.last_day.items_out or 0 }}</span>
+        <span class="dash-label">
+            items out on {{ dashboard.last_day.day_date }}{% if dashboard.last_day.households_served %} to {{ dashboard.last_day.households_served }} households{% endif %}
+        </span>
+    </a>
+    {% endif %}
+</div>
+
+<!--
     Search box for filtering the item list without a server round-trip.
     On a phone with a long inventory list, scrolling to find an item is
     tedious. This does client-side filtering so it's instant even on slow
@@ -34,7 +66,7 @@
     <div class="item-card" data-name="{{ item.name|lower }}">
         <div class="item-header">
             <h3 class="item-name">{{ item.name }}</h3>
-            <span class="badge badge-{{ 'purchased' if item.source == 'Purchased' else 'harvest' }}">
+            <span class="badge badge-{{ source_badge(item.source) }}">
                 {{ item.source }}
             </span>
         </div>
@@ -51,9 +83,13 @@
             {% if item.weight_per_unit %}
             <div class="item-weight">{{ item.weight_per_unit }} oz/unit</div>
             {% endif %}
+            {% if item.earliest_expiration %}
+            <div class="item-expiration">Expires: {{ item.earliest_expiration }}</div>
+            {% endif %}
         </div>
         <div class="item-actions">
             <a href="{{ url_for('edit_item', item_id=item.id) }}" class="btn btn-sm btn-secondary">Edit</a>
+            <a href="{{ url_for('adjust_item', item_id=item.id) }}" class="btn btn-sm btn-secondary">Adjust</a>
             <form method="POST" action="{{ url_for('delete_item', item_id=item.id) }}"
                   onsubmit="return confirm('Delete {{ item.name }}? This cannot be undone.');"
                   style="display: inline;">

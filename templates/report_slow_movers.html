@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}Slow Movers — Pantry Tracker{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <h1>Slow Movers</h1>
+    <a href="{{ url_for('reports') }}" class="btn btn-sm btn-secondary">← Reports</a>
+</div>
+
+<div class="section">
+    <p class="help-text">
+        Items with stock on hand that haven't been distributed in the last
+        <strong>{{ days }} days</strong> — candidates to move to the front of
+        the table before they expire. "Never" means the item has stock but no
+        recorded distribution at all.
+    </p>
+    <div class="quick-dates">
+        {% for d in [30, 60, 90] %}
+        <a href="{{ url_for('slow_movers', days=d) }}"
+           class="btn btn-sm {% if days == d %}btn-primary{% else %}btn-secondary{% endif %}">
+            {{ d }} days
+        </a>
+        {% endfor %}
+    </div>
+</div>
+
+{% if items %}
+<div class="section">
+    <div class="table-responsive">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Item</th>
+                    <th>Source</th>
+                    <th>Category</th>
+                    <th>On Hand</th>
+                    <th>Last Distributed</th>
+                    <th>Expires</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for item in items %}
+                <tr>
+                    <td>{{ item.name }}</td>
+                    <td>
+                        <span class="badge badge-{{ source_badge(item.source) }}">
+                            {{ item.source }}
+                        </span>
+                    </td>
+                    <td>{{ item.category_name or "—" }}</td>
+                    <td>{{ item.quantity }}</td>
+                    <td>{{ item.last_distributed or "Never" }}</td>
+                    <td>{{ item.earliest_expiration or "—" }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% else %}
+<div class="empty-state">
+    <p>Nothing is sitting still — every stocked item moved within the last
+       {{ days }} days. 🎉</p>
+</div>
+{% endif %}
+{% endblock %}

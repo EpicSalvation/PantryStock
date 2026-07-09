@@ -97,6 +97,13 @@ def init_db():
             "Check filesystem permissions on your hosting environment."
         )
 
+    # Databases created before sources were configurable have a CHECK
+    # constraint baked into the items table that only allows the two original
+    # source names. SQLite can't drop a CHECK with ALTER TABLE, so this
+    # rebuilds the table once (own connection, FKs off) before anything else
+    # touches the schema.
+    _drop_items_source_check()
+
     with get_db() as db:
         # --- Categories ---
         # Categories are defined in the app (not hard-coded) so the pantry can
@@ -110,6 +117,23 @@ def init_db():
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL UNIQUE,
                 target_level INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+        """)
+
+        # --- Sources ---
+        # Where stock comes from ("Purchased", "Second Harvest", "TEFAP"...).
+        # Originally hard-coded to two values; now app-defined so the pantry
+        # can add government commodities or split donation streams without a
+        # code change. deduct_priority orders the distribution rollover —
+        # lower numbers are drawn down first. active=0 hides a source from
+        # the receiving forms without touching historical data.
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS sources (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                deduct_priority INTEGER NOT NULL DEFAULT 100,
+                active INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL DEFAULT (datetime('now'))
             )
         """)
@@ -133,6 +157,10 @@ def init_db():
         #
         # category_id is nullable — an item may be uncategorised. ON DELETE
         # SET NULL so removing a category doesn't destroy inventory rows.
+        #
+        # source is a name from the sources table, stored as text rather than
+        # a foreign key so renaming/deactivating a source can't orphan
+        # inventory rows. The routes validate it against the sources table.
         db.execute("""
             CREATE TABLE IF NOT EXISTS items (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -140,7 +168,7 @@ def init_db():
                 barcode TEXT,
                 quantity INTEGER NOT NULL DEFAULT 0,
                 weight_per_unit REAL,
-                source TEXT NOT NULL CHECK(source IN ('Purchased', 'Second Harvest')),
+                source TEXT NOT NULL,
                 category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL,
                 created_at TEXT NOT NULL DEFAULT (datetime('now')),
                 updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -158,6 +186,14 @@ def init_db():
         except sqlite3.OperationalError:
             pass
 
+        # earliest_expiration (YYYY-MM-DD) drives the "expiring soon" report.
+        # It's a single coarse date per item — the soonest-to-expire stock on
+        # the shelf — not per-lot tracking, which would need a bigger model.
+        try:
+            db.execute("ALTER TABLE items ADD COLUMN earliest_expiration TEXT")
+        except sqlite3.OperationalError:
+            pass
+
         # Unique constraint on (barcode, source) — but only when barcode is
         # not null. SQLite treats each NULL as distinct, so this naturally
         # allows multiple no-barcode items without a partial index.
@@ -171,14 +207,27 @@ def init_db():
         # A "pantry day" is a distribution event on a specific date.
         # The table exists so we can attach distribution records to a
         # specific day and generate per-day reports.
+        #
+        # households_served / individuals_served are the headline numbers
+        # nearly every food-pantry grant asks for. They're entered by staff
+        # on the Distribute page, nullable because older days won't have them.
         db.execute("""
             CREATE TABLE IF NOT EXISTS pantry_days (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 day_date TEXT NOT NULL UNIQUE,
                 notes TEXT,
+                households_served INTEGER,
+                individuals_served INTEGER,
                 created_at TEXT NOT NULL DEFAULT (datetime('now'))
             )
         """)
+
+        # Migrations for databases created before the served counts existed.
+        for column in ("households_served", "individuals_served"):
+            try:
+                db.execute(f"ALTER TABLE pantry_days ADD COLUMN {column} INTEGER")
+            except sqlite3.OperationalError:
+                pass
 
         # --- Distribution records ---
         # Each row records how much of one item was given out on one pantry
@@ -200,6 +249,42 @@ def init_db():
                 created_at TEXT NOT NULL DEFAULT (datetime('now')),
                 FOREIGN KEY (pantry_day_id) REFERENCES pantry_days(id) ON DELETE CASCADE,
                 FOREIGN KEY (item_id) REFERENCES items(id) ON DELETE CASCADE
+            )
+        """)
+
+        # --- Receipts ---
+        # One row per receiving event. Distributions have always been recorded
+        # as events, but receiving used to just bump items.quantity — which
+        # made "how much did we receive from Second Harvest this quarter?"
+        # unanswerable. total_weight is captured at receipt time (quantity ×
+        # weight_per_unit, when known) so later edits to the item's weight
+        # don't rewrite history.
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS receipts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+                received_date TEXT NOT NULL,
+                quantity INTEGER NOT NULL,
+                total_weight REAL,
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+        """)
+
+        # --- Adjustments ---
+        # Stock corrections that are neither receiving nor distribution:
+        # spoilage, expired product pulled from the shelf, damage, miscounts.
+        # quantity_change is signed (negative = stock removed). Tracking the
+        # reason separately from distributions keeps waste out of the "food
+        # given to neighbors" numbers and feeds the waste report.
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS adjustments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+                adjusted_date TEXT NOT NULL,
+                quantity_change INTEGER NOT NULL,
+                reason TEXT NOT NULL,
+                notes TEXT,
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
             )
         """)
 
@@ -236,6 +321,101 @@ def init_db():
         cursor = db.execute("SELECT COUNT(*) as cnt FROM pins")
         if cursor.fetchone()["cnt"] == 0:
             _seed_default_pins(db)
+
+        # Seed the two original sources if the table is empty (first run or
+        # first run after the configurable-sources upgrade). Second Harvest
+        # gets the lower priority number so donated stock is drawn down first,
+        # preserving the app's original rollover behaviour.
+        cursor = db.execute("SELECT COUNT(*) as cnt FROM sources")
+        if cursor.fetchone()["cnt"] == 0:
+            db.execute(
+                "INSERT INTO sources (name, deduct_priority) VALUES (?, ?)",
+                ("Second Harvest", 10)
+            )
+            db.execute(
+                "INSERT INTO sources (name, deduct_priority) VALUES (?, ?)",
+                ("Purchased", 20)
+            )
+
+        # Adopt any source names present on items but missing from the sources
+        # table (defensive — e.g. a hand-edited database), so every item's
+        # source is always resolvable.
+        db.execute("""
+            INSERT INTO sources (name, deduct_priority)
+            SELECT DISTINCT source, 100 FROM items
+            WHERE source NOT IN (SELECT name FROM sources)
+        """)
+
+
+def _drop_items_source_check():
+    """
+    One-time migration: rebuild the items table without the original
+    CHECK(source IN ('Purchased', 'Second Harvest')) constraint, so new
+    sources defined in the sources table can actually be used.
+
+    SQLite can't drop a CHECK constraint in place, so this is the standard
+    create-copy-drop-rename dance. It runs on its own connection with foreign
+    keys OFF (dropping the old table would otherwise violate the FKs pointing
+    at it from distributions) and in one transaction so a crash mid-way leaves
+    the original table intact. No-op on databases that were created without
+    the CHECK, so it's safe to call on every startup.
+    """
+    conn = sqlite3.connect(config.DATABASE_PATH, timeout=10)
+    try:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='items'"
+        ).fetchone()
+        if row is None or "CHECK" not in (row["sql"] or ""):
+            return
+
+        # Copy whichever optional columns this database has already grown.
+        existing = {r["name"] for r in conn.execute("PRAGMA table_info(items)")}
+        columns = ["id", "name", "barcode", "quantity", "weight_per_unit",
+                   "source", "created_at", "updated_at"]
+        extra_defs = ""
+        if "category_id" in existing:
+            columns.append("category_id")
+            extra_defs += ",\n                category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL"
+        if "earliest_expiration" in existing:
+            columns.append("earliest_expiration")
+            extra_defs += ",\n                earliest_expiration TEXT"
+        column_list = ", ".join(columns)
+
+        conn.isolation_level = None  # manual transaction control
+        conn.execute("PRAGMA foreign_keys=OFF")
+        conn.execute("BEGIN")
+        conn.execute(f"""
+            CREATE TABLE items_new (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                barcode TEXT,
+                quantity INTEGER NOT NULL DEFAULT 0,
+                weight_per_unit REAL,
+                source TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                updated_at TEXT NOT NULL DEFAULT (datetime('now')){extra_defs}
+            )
+        """)
+        conn.execute(
+            f"INSERT INTO items_new ({column_list}) SELECT {column_list} FROM items"
+        )
+        conn.execute("DROP TABLE items")
+        conn.execute("ALTER TABLE items_new RENAME TO items")
+        conn.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_items_barcode_source
+            ON items(barcode, source)
+            WHERE barcode IS NOT NULL
+        """)
+        conn.execute("COMMIT")
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except sqlite3.OperationalError:
+            pass
+        raise
+    finally:
+        conn.close()
 
 
 def _seed_default_pins(db):
@@ -391,6 +571,92 @@ def is_ip_locked_out(ip):
 
 
 # ---------------------------------------------------------------------------
+# Sources
+# ---------------------------------------------------------------------------
+
+def get_all_sources():
+    """
+    Return every source, active or not, ordered by deduction priority.
+    Used by the admin Sources page and anywhere historical data may carry a
+    deactivated source name.
+    """
+    with get_db() as db:
+        return db.execute(
+            "SELECT * FROM sources ORDER BY deduct_priority, name"
+        ).fetchall()
+
+
+def get_active_sources():
+    """Return only active sources (the ones offered on receiving forms)."""
+    with get_db() as db:
+        return db.execute(
+            "SELECT * FROM sources WHERE active = 1 ORDER BY deduct_priority, name"
+        ).fetchall()
+
+
+def get_source_names():
+    """Set of all known source names (for validating form input)."""
+    with get_db() as db:
+        rows = db.execute("SELECT name FROM sources").fetchall()
+        return {row["name"] for row in rows}
+
+
+def add_source(name, deduct_priority):
+    """Create a source. Name must be unique. Returns the new id."""
+    with get_db() as db:
+        cursor = db.execute(
+            "INSERT INTO sources (name, deduct_priority) VALUES (?, ?)",
+            (name, deduct_priority)
+        )
+        return cursor.lastrowid
+
+
+def update_source(source_id, name, deduct_priority, active):
+    """
+    Rename a source and/or change its priority or active flag. Renaming
+    also rewrites the name on items, receipts and adjustments live through
+    items, so history follows the rename (items store the name as text).
+    """
+    with get_db() as db:
+        old = db.execute(
+            "SELECT name FROM sources WHERE id = ?", (source_id,)
+        ).fetchone()
+        db.execute(
+            "UPDATE sources SET name = ?, deduct_priority = ?, active = ? WHERE id = ?",
+            (name, deduct_priority, 1 if active else 0, source_id)
+        )
+        if old and old["name"] != name:
+            db.execute(
+                "UPDATE items SET source = ? WHERE source = ?",
+                (name, old["name"])
+            )
+
+
+def count_items_for_source(name):
+    """How many item rows use this source (guards deletion)."""
+    with get_db() as db:
+        row = db.execute(
+            "SELECT COUNT(*) AS cnt FROM items WHERE source = ?", (name,)
+        ).fetchone()
+        return row["cnt"]
+
+
+def delete_source(source_id):
+    """
+    Delete a source. The route only allows this when no items use it —
+    otherwise the admin should deactivate instead so history keeps meaning.
+    """
+    with get_db() as db:
+        db.execute("DELETE FROM sources WHERE id = ?", (source_id,))
+
+
+def _source_priority_map(db):
+    """Map of source name → deduct_priority for ordering rollover deductions."""
+    rows = db.execute("SELECT name, deduct_priority FROM sources").fetchall()
+    return {row["name"]: row["deduct_priority"] for row in rows}
+
+
+# ---------------------------------------------------------------------------
 # Item CRUD
 # ---------------------------------------------------------------------------
 
@@ -445,33 +711,58 @@ def search_items_by_name(query):
         ).fetchall()
 
 
-def create_item(name, barcode, quantity, weight_per_unit, source, category_id=None):
+def create_item(name, barcode, quantity, weight_per_unit, source, category_id=None,
+                earliest_expiration=None):
     """
     Insert a new item. Returns the new item's ID.
 
-    barcode, weight_per_unit and category_id can be None. If barcode is
-    provided and a row with that (barcode, source) already exists, SQLite's
-    unique index will raise an IntegrityError — the caller should catch that
-    and redirect to the "add to existing" flow.
+    barcode, weight_per_unit, category_id and earliest_expiration can be None.
+    If barcode is provided and a row with that (barcode, source) already
+    exists, SQLite's unique index will raise an IntegrityError — the caller
+    should catch that and redirect to the "add to existing" flow.
     """
     with get_db() as db:
         cursor = db.execute(
-            """INSERT INTO items (name, barcode, quantity, weight_per_unit, source, category_id)
-               VALUES (?, ?, ?, ?, ?, ?)""",
-            (name, barcode or None, quantity, weight_per_unit, source, category_id)
+            """INSERT INTO items (name, barcode, quantity, weight_per_unit, source,
+                                  category_id, earliest_expiration)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (name, barcode or None, quantity, weight_per_unit, source,
+             category_id, earliest_expiration or None)
         )
         return cursor.lastrowid
 
 
-def update_item(item_id, name, barcode, quantity, weight_per_unit, source, category_id=None):
+def update_item(item_id, name, barcode, quantity, weight_per_unit, source,
+                category_id=None, earliest_expiration=None):
     """Update all fields on an existing item."""
     with get_db() as db:
         db.execute(
             """UPDATE items
                SET name = ?, barcode = ?, quantity = ?, weight_per_unit = ?,
-                   source = ?, category_id = ?, updated_at = datetime('now')
+                   source = ?, category_id = ?, earliest_expiration = ?,
+                   updated_at = datetime('now')
                WHERE id = ?""",
-            (name, barcode or None, quantity, weight_per_unit, source, category_id, item_id)
+            (name, barcode or None, quantity, weight_per_unit, source,
+             category_id, earliest_expiration or None, item_id)
+        )
+
+
+def update_item_expiration_if_earlier(item_id, expiration):
+    """
+    Set an item's earliest_expiration from a receiving entry, but only if the
+    item has no date yet or the new stock expires sooner. The stored date
+    tracks the soonest-to-expire stock on the shelf; when old stock rotates
+    out, staff clear or bump the date on the Edit page.
+    """
+    if not expiration:
+        return
+    with get_db() as db:
+        db.execute(
+            """UPDATE items
+               SET earliest_expiration = ?, updated_at = datetime('now')
+               WHERE id = ? AND (earliest_expiration IS NULL
+                                 OR earliest_expiration > ?)""",
+            (expiration, item_id, expiration)
         )
 
 
@@ -600,7 +891,7 @@ def get_item_groups():
           "barcode": <barcode or None>,
           "category_name": <category or None>,
           "total_quantity": <sum across sources>,
-          "sources": {"Second Harvest": qty, "Purchased": qty},
+          "sources": {"Second Harvest": qty, "Purchased": qty, ...},
         }
 
     Groups are ordered by name. The representative id lets the form identify
@@ -608,10 +899,14 @@ def get_item_groups():
     from it when recording a distribution.
     """
     items = get_all_items()
+    with get_db() as db:
+        priority = _source_priority_map(db)
     groups = {}
+    rep_priority = {}
     for row in items:
         key = _group_key(row)
         g = groups.get(key)
+        row_priority = priority.get(row["source"], 999)
         if g is None:
             g = {
                 "rep_id": row["id"],
@@ -622,20 +917,23 @@ def get_item_groups():
                 "sources": {},
             }
             groups[key] = g
+            rep_priority[key] = row_priority
         g["total_quantity"] += row["quantity"]
         # Sum in case name-matching ever yields two rows of the same source.
         g["sources"][row["source"]] = g["sources"].get(row["source"], 0) + row["quantity"]
-        # Prefer a Second Harvest row as the representative so the default
-        # deduction source is always resolvable from rep_id alone.
-        if row["source"] == "Second Harvest":
+        # Prefer the highest-priority source's row as the representative so
+        # the default deduction source is always resolvable from rep_id alone.
+        if row_priority < rep_priority[key]:
             g["rep_id"] = row["id"]
+            rep_priority[key] = row_priority
     return sorted(groups.values(), key=lambda g: g["name"].lower())
 
 
 def _get_group_rows(db, item):
     """
     Given one item row, return every row in its logical product group,
-    ordered Second Harvest first then Purchased for stable allocation.
+    ordered by each source's deduct_priority (lowest first) for stable
+    allocation.
     """
     if item["barcode"]:
         rows = db.execute(
@@ -646,8 +944,8 @@ def _get_group_rows(db, item):
             "SELECT * FROM items WHERE barcode IS NULL AND lower(name) = ?",
             ((item["name"] or "").lower(),)
         ).fetchall()
-    order = {"Second Harvest": 0, "Purchased": 1}
-    return sorted(rows, key=lambda r: order.get(r["source"], 2))
+    priority = _source_priority_map(db)
+    return sorted(rows, key=lambda r: (priority.get(r["source"], 999), r["source"]))
 
 
 def _allocate_deduction(distributed, ordered_rows):
@@ -715,6 +1013,157 @@ def list_pantry_days():
     with get_db() as db:
         return db.execute(
             "SELECT * FROM pantry_days ORDER BY day_date DESC"
+        ).fetchall()
+
+
+def get_pantry_day_by_date(day_date):
+    """Return the pantry day row for a date, or None (never creates one)."""
+    with get_db() as db:
+        return db.execute(
+            "SELECT * FROM pantry_days WHERE day_date = ?", (day_date,)
+        ).fetchone()
+
+
+def update_pantry_day_details(pantry_day_id, households_served,
+                              individuals_served, notes):
+    """
+    Save the day's headline numbers — households and individuals served —
+    plus free-form notes. These are the figures grant reports lead with, so
+    they're captured on the same page where distributions are entered.
+    """
+    with get_db() as db:
+        db.execute(
+            """UPDATE pantry_days
+               SET households_served = ?, individuals_served = ?, notes = ?
+               WHERE id = ?""",
+            (households_served, individuals_served, notes, pantry_day_id)
+        )
+
+
+# ---------------------------------------------------------------------------
+# Receipts (received-stock log)
+# ---------------------------------------------------------------------------
+
+def record_receipt(item_id, quantity, received_date, total_weight=None):
+    """
+    Log a receiving event. If total_weight isn't supplied, it's computed from
+    the item's current weight_per_unit (when known) and stored on the receipt,
+    so the historical record survives later edits to the item.
+    """
+    with get_db() as db:
+        if total_weight is None:
+            row = db.execute(
+                "SELECT weight_per_unit FROM items WHERE id = ?", (item_id,)
+            ).fetchone()
+            if row and row["weight_per_unit"]:
+                total_weight = quantity * row["weight_per_unit"]
+        db.execute(
+            """INSERT INTO receipts (item_id, received_date, quantity, total_weight)
+               VALUES (?, ?, ?, ?)""",
+            (item_id, received_date, quantity, total_weight)
+        )
+
+
+def get_received_data(start_date, end_date):
+    """
+    Received-stock detail for a date range: one row per item with summed
+    quantities and weights. Mirrors get_report_data for the receiving side.
+    """
+    with get_db() as db:
+        return db.execute(
+            """SELECT i.name, i.barcode, i.source,
+                      SUM(r.quantity) AS total_quantity,
+                      SUM(r.total_weight) AS total_weight
+               FROM receipts r
+               JOIN items i ON r.item_id = i.id
+               WHERE r.received_date >= ? AND r.received_date <= ?
+               GROUP BY r.item_id
+               ORDER BY i.source, i.name""",
+            (start_date, end_date)
+        ).fetchall()
+
+
+def get_received_summary(start_date, end_date):
+    """Received-stock totals by source for a date range."""
+    with get_db() as db:
+        return db.execute(
+            """SELECT i.source,
+                      SUM(r.quantity) AS total_quantity,
+                      SUM(r.total_weight) AS total_weight
+               FROM receipts r
+               JOIN items i ON r.item_id = i.id
+               WHERE r.received_date >= ? AND r.received_date <= ?
+               GROUP BY i.source
+               ORDER BY i.source""",
+            (start_date, end_date)
+        ).fetchall()
+
+
+# ---------------------------------------------------------------------------
+# Adjustments (waste / corrections)
+# ---------------------------------------------------------------------------
+
+# Reason codes offered in the UI. "Other" is a catch-all; the notes field
+# carries the specifics. Kept here so the route and report share one list.
+ADJUSTMENT_REASONS = ["Spoilage", "Expired", "Damaged", "Miscount", "Other"]
+
+
+def record_adjustment(item_id, quantity_change, reason, notes, adjusted_date):
+    """
+    Apply a signed stock adjustment (negative = removed) and log why.
+    The quantity update and the log row are one transaction so the audit
+    trail can't drift from the actual stock level. Returns the new quantity.
+    """
+    with get_db() as db:
+        db.execute(
+            """INSERT INTO adjustments (item_id, adjusted_date, quantity_change,
+                                        reason, notes)
+               VALUES (?, ?, ?, ?, ?)""",
+            (item_id, adjusted_date, quantity_change, reason, notes)
+        )
+        db.execute(
+            """UPDATE items
+               SET quantity = quantity + ?, updated_at = datetime('now')
+               WHERE id = ?""",
+            (quantity_change, item_id)
+        )
+        row = db.execute(
+            "SELECT quantity FROM items WHERE id = ?", (item_id,)
+        ).fetchone()
+        return row["quantity"] if row else None
+
+
+def get_adjustments(start_date, end_date):
+    """Adjustment detail rows for a date range, newest first."""
+    with get_db() as db:
+        return db.execute(
+            """SELECT a.*, i.name, i.barcode, i.source, i.weight_per_unit
+               FROM adjustments a
+               JOIN items i ON a.item_id = i.id
+               WHERE a.adjusted_date >= ? AND a.adjusted_date <= ?
+               ORDER BY a.adjusted_date DESC, a.id DESC""",
+            (start_date, end_date)
+        ).fetchall()
+
+
+def get_adjustment_summary(start_date, end_date):
+    """
+    Totals by reason for a date range. quantity_removed counts only stock
+    taken off the shelf (the waste number); net_change includes add-backs
+    such as miscount corrections.
+    """
+    with get_db() as db:
+        return db.execute(
+            """SELECT reason,
+                      COUNT(*) AS entry_count,
+                      SUM(CASE WHEN quantity_change < 0
+                               THEN -quantity_change ELSE 0 END) AS quantity_removed,
+                      SUM(quantity_change) AS net_change
+               FROM adjustments
+               WHERE adjusted_date >= ? AND adjusted_date <= ?
+               GROUP BY reason
+               ORDER BY quantity_removed DESC""",
+            (start_date, end_date)
         ).fetchall()
 
 
@@ -790,7 +1239,9 @@ def record_distribution_by_count(pantry_day_id, rep_item_id, new_count,
             return None
 
         rows = _get_group_rows(db, rep)
-        # Order rows so the chosen priority source is drawn down first.
+        # Order rows so the chosen priority source is drawn down first; the
+        # rest follow their configured deduct_priority (the rows arrive from
+        # _get_group_rows already in that order, and Python's sort is stable).
         ordered = sorted(
             rows, key=lambda r: 0 if r["source"] == priority_source else 1
         )
@@ -925,3 +1376,259 @@ def get_shopping_list():
             "needed": needed if needed > 0 else 0,
         })
     return result
+
+
+def get_served_summary(start_date, end_date):
+    """
+    Households/individuals served across a date range, plus how many pantry
+    days actually had distributions. Days are counted from distribution
+    activity (not pantry_days rows) because viewing the Distribute page
+    creates an empty row for the viewed date.
+    """
+    with get_db() as db:
+        served = db.execute(
+            """SELECT SUM(households_served) AS households,
+                      SUM(individuals_served) AS individuals
+               FROM pantry_days
+               WHERE day_date >= ? AND day_date <= ?""",
+            (start_date, end_date)
+        ).fetchone()
+        days = db.execute(
+            """SELECT COUNT(DISTINCT pd.id) AS cnt
+               FROM pantry_days pd
+               JOIN distributions d ON d.pantry_day_id = pd.id
+               WHERE pd.day_date >= ? AND pd.day_date <= ?""",
+            (start_date, end_date)
+        ).fetchone()
+        return {
+            "households": served["households"] or 0,
+            "individuals": served["individuals"] or 0,
+            "pantry_days": days["cnt"] or 0,
+        }
+
+
+def get_monthly_distribution_trends(start_date, end_date):
+    """
+    Distribution totals grouped by calendar month and source, for the trends
+    report. Months come back as 'YYYY-MM' strings, ordered oldest first.
+    """
+    with get_db() as db:
+        return db.execute(
+            """SELECT substr(pd.day_date, 1, 7) AS month, i.source,
+                      SUM(d.quantity_out) AS total_quantity,
+                      SUM(d.total_weight) AS total_weight
+               FROM distributions d
+               JOIN pantry_days pd ON d.pantry_day_id = pd.id
+               JOIN items i ON d.item_id = i.id
+               WHERE pd.day_date >= ? AND pd.day_date <= ?
+               GROUP BY month, i.source
+               ORDER BY month, i.source""",
+            (start_date, end_date)
+        ).fetchall()
+
+
+def get_monthly_served_trends(start_date, end_date):
+    """Households/individuals served grouped by calendar month."""
+    with get_db() as db:
+        return db.execute(
+            """SELECT substr(day_date, 1, 7) AS month,
+                      SUM(households_served) AS households,
+                      SUM(individuals_served) AS individuals
+               FROM pantry_days
+               WHERE day_date >= ? AND day_date <= ?
+               GROUP BY month
+               ORDER BY month""",
+            (start_date, end_date)
+        ).fetchall()
+
+
+def get_monthly_received_trends(start_date, end_date):
+    """Received-stock totals grouped by calendar month and source."""
+    with get_db() as db:
+        return db.execute(
+            """SELECT substr(r.received_date, 1, 7) AS month, i.source,
+                      SUM(r.quantity) AS total_quantity,
+                      SUM(r.total_weight) AS total_weight
+               FROM receipts r
+               JOIN items i ON r.item_id = i.id
+               WHERE r.received_date >= ? AND r.received_date <= ?
+               GROUP BY month, i.source
+               ORDER BY month, i.source""",
+            (start_date, end_date)
+        ).fetchall()
+
+
+def get_category_velocity(start_date, end_date):
+    """
+    How fast each category moves: total quantity distributed in the window
+    and the number of pantry days (days with any distribution activity) it
+    was spread over. The shopping list divides the two to show an average
+    per pantry day and a "pantry days of stock left" figure.
+
+    Returns ({category_id: total_distributed}, pantry_day_count). Negative
+    distribution records (count corrections) are excluded so a correction
+    can't deflate a category's velocity.
+    """
+    with get_db() as db:
+        day_row = db.execute(
+            """SELECT COUNT(DISTINCT pd.id) AS cnt
+               FROM pantry_days pd
+               JOIN distributions d ON d.pantry_day_id = pd.id
+               WHERE pd.day_date >= ? AND pd.day_date <= ?""",
+            (start_date, end_date)
+        ).fetchone()
+        rows = db.execute(
+            """SELECT i.category_id,
+                      SUM(CASE WHEN d.quantity_out > 0
+                               THEN d.quantity_out ELSE 0 END) AS total_out
+               FROM distributions d
+               JOIN pantry_days pd ON d.pantry_day_id = pd.id
+               JOIN items i ON d.item_id = i.id
+               WHERE pd.day_date >= ? AND pd.day_date <= ?
+                 AND i.category_id IS NOT NULL
+               GROUP BY i.category_id""",
+            (start_date, end_date)
+        ).fetchall()
+        per_category = {row["category_id"]: row["total_out"] or 0 for row in rows}
+        return per_category, (day_row["cnt"] or 0)
+
+
+def get_slow_movers(days):
+    """
+    Items with stock on hand that haven't been distributed in the last
+    `days` days (or ever). last_distributed is NULL for never-distributed
+    items, which sort first — they're the longest-stuck stock.
+    """
+    with get_db() as db:
+        return db.execute(
+            """SELECT i.id, i.name, i.barcode, i.source, i.quantity,
+                      i.earliest_expiration, c.name AS category_name,
+                      MAX(pd.day_date) AS last_distributed
+               FROM items i
+               LEFT JOIN categories c ON i.category_id = c.id
+               LEFT JOIN distributions d
+                      ON d.item_id = i.id AND d.quantity_out > 0
+               LEFT JOIN pantry_days pd ON d.pantry_day_id = pd.id
+               WHERE i.quantity > 0
+               GROUP BY i.id
+               HAVING last_distributed IS NULL
+                   OR last_distributed < date('now', ?)
+               ORDER BY last_distributed, i.name""",
+            (f"-{int(days)} days",)
+        ).fetchall()
+
+
+def get_expiring_items(within_days):
+    """
+    Items with stock on hand whose earliest_expiration falls within the next
+    `within_days` days — including dates already past, which the report
+    flags as expired. Ordered soonest first.
+    """
+    with get_db() as db:
+        return db.execute(
+            """SELECT i.*, c.name AS category_name
+               FROM items i
+               LEFT JOIN categories c ON i.category_id = c.id
+               WHERE i.quantity > 0
+                 AND i.earliest_expiration IS NOT NULL
+                 AND i.earliest_expiration <= date('now', ?)
+               ORDER BY i.earliest_expiration, i.name""",
+            (f"+{int(within_days)} days",)
+        ).fetchall()
+
+
+def get_expiring_counts(within_days=30):
+    """(expired, expiring_soon) counts for the dashboard tiles."""
+    with get_db() as db:
+        row = db.execute(
+            """SELECT
+                 SUM(CASE WHEN earliest_expiration < date('now')
+                          THEN 1 ELSE 0 END) AS expired,
+                 SUM(CASE WHEN earliest_expiration >= date('now')
+                           AND earliest_expiration <= date('now', ?)
+                          THEN 1 ELSE 0 END) AS expiring
+               FROM items
+               WHERE quantity > 0 AND earliest_expiration IS NOT NULL""",
+            (f"+{int(within_days)} days",)
+        ).fetchone()
+        return (row["expired"] or 0, row["expiring"] or 0)
+
+
+def get_last_pantry_day_summary():
+    """
+    The most recent pantry day that had distribution activity, with its
+    totals — the dashboard's "last pantry day" tile. None if no pantry day
+    has been recorded yet.
+    """
+    with get_db() as db:
+        return db.execute(
+            """SELECT pd.id, pd.day_date, pd.households_served,
+                      pd.individuals_served,
+                      SUM(d.quantity_out) AS items_out,
+                      SUM(d.total_weight) AS weight_out
+               FROM pantry_days pd
+               JOIN distributions d ON d.pantry_day_id = pd.id
+               GROUP BY pd.id
+               ORDER BY pd.day_date DESC
+               LIMIT 1"""
+        ).fetchone()
+
+
+def get_total_on_hand():
+    """Total items on hand across the whole inventory (dashboard tile)."""
+    with get_db() as db:
+        row = db.execute(
+            "SELECT COALESCE(SUM(quantity), 0) AS total FROM items"
+        ).fetchone()
+        return row["total"]
+
+
+# ---------------------------------------------------------------------------
+# Backup / export
+# ---------------------------------------------------------------------------
+
+def backup_database_bytes():
+    """
+    Produce a consistent snapshot of the SQLite database as bytes, using the
+    online backup API so an in-progress write can't corrupt the copy. The
+    admin Backup button streams this to the browser.
+    """
+    import tempfile
+
+    src = _get_connection()
+    try:
+        fd, tmp_path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        try:
+            dest = sqlite3.connect(tmp_path)
+            try:
+                src.backup(dest)
+            finally:
+                dest.close()
+            with open(tmp_path, "rb") as f:
+                return f.read()
+        finally:
+            os.unlink(tmp_path)
+    finally:
+        src.close()
+
+
+# Tables included in the CSV export, in dump order. Deliberately excludes
+# pins (hashes/salts don't belong in a spreadsheet) and login_attempts
+# (ephemeral rate-limit data).
+EXPORT_TABLES = ["categories", "sources", "items", "pantry_days",
+                 "distributions", "receipts", "adjustments"]
+
+
+def export_table(table):
+    """
+    Return (column_names, rows) for one of the whitelisted EXPORT_TABLES.
+    Raises ValueError for anything else so the route can't be talked into
+    dumping arbitrary tables.
+    """
+    if table not in EXPORT_TABLES:
+        raise ValueError(f"Table not exportable: {table}")
+    with get_db() as db:
+        cursor = db.execute(f"SELECT * FROM {table}")
+        columns = [d[0] for d in cursor.description]
+        return columns, cursor.fetchall()

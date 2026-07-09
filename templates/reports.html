@@ -3,8 +3,18 @@
 
 {% block content %}
 <div class="page-header">
-    <h1>Distribution Reports</h1>
-    <a href="{{ url_for('shopping_list') }}" class="btn btn-sm btn-secondary">Shopping List →</a>
+    <h1>Reports</h1>
+</div>
+
+<!--
+    Strip of links to the specialised reports, so the main nav stays small.
+-->
+<div class="section report-nav">
+    <a href="{{ url_for('trends') }}" class="btn btn-sm btn-secondary">Monthly Trends</a>
+    <a href="{{ url_for('shopping_list') }}" class="btn btn-sm btn-secondary">Shopping List</a>
+    <a href="{{ url_for('expiring') }}" class="btn btn-sm btn-secondary">Expiring Soon</a>
+    <a href="{{ url_for('slow_movers') }}" class="btn btn-sm btn-secondary">Slow Movers</a>
+    <a href="{{ url_for('waste_report') }}" class="btn btn-sm btn-secondary">Waste &amp; Adjustments</a>
 </div>
 
 <!--
@@ -41,6 +51,11 @@
            class="btn btn-sm btn-secondary">{{ pd.day_date }}</a>
         {% endfor %}
     </div>
+    <p class="help-text" style="margin-top: 0.5rem;">
+        Tip: pick a single day, then use its
+        <strong>printable summary</strong> or <strong>bulletin poster</strong>
+        links in the summary section below.
+    </p>
     {% else %}
     <p>No pantry days recorded yet.</p>
     {% endif %}
@@ -54,7 +69,28 @@
 {% if summary %}
 <div class="section">
     <h2>Summary: {{ start_date }} to {{ end_date }}</h2>
+
+    <!--
+        Service summary — households/individuals served across the range.
+        These are entered per pantry day on the Distribute page and are the
+        headline numbers most grant reports lead with.
+    -->
     <div class="summary-cards">
+        <div class="summary-card">
+            <h3>Service</h3>
+            <div class="summary-stat">
+                <span class="stat-value">{{ served.households }}</span>
+                <span class="stat-label">households served</span>
+            </div>
+            <div class="summary-stat">
+                <span class="stat-value">{{ served.individuals }}</span>
+                <span class="stat-label">individuals served</span>
+            </div>
+            <div class="summary-stat">
+                <span class="stat-value">{{ served.pantry_days }}</span>
+                <span class="stat-label">pantry days</span>
+            </div>
+        </div>
         {% for row in summary %}
         <div class="summary-card">
             <h3>{{ row.source }}</h3>
@@ -84,6 +120,44 @@
     <div class="export-section">
         <a href="{{ url_for('reports_csv', start_date=start_date, end_date=end_date) }}"
            class="btn btn-secondary">Export as CSV</a>
+        {% if start_date == end_date %}
+        <a href="{{ url_for('day_summary', day_date=start_date) }}"
+           class="btn btn-secondary">Printable Day Summary</a>
+        <a href="{{ url_for('day_poster', day_date=start_date) }}"
+           class="btn btn-secondary">Bulletin Poster</a>
+        {% endif %}
+    </div>
+</div>
+{% endif %}
+
+<!--
+    Received stock over the same range — the other half of the grant story.
+    Second Harvest affiliates report pounds received, not just distributed.
+-->
+{% if received_summary %}
+<div class="section">
+    <h2>Received: {{ start_date }} to {{ end_date }}</h2>
+    <div class="summary-cards">
+        {% for row in received_summary %}
+        <div class="summary-card">
+            <h3>{{ row.source }}</h3>
+            <div class="summary-stat">
+                <span class="stat-value">{{ row.total_quantity or 0 }}</span>
+                <span class="stat-label">items received</span>
+            </div>
+            <div class="summary-stat">
+                <span class="stat-value">
+                    {% if row.total_weight %}
+                        {{ "%.1f"|format(row.total_weight) }} oz
+                        ({{ "%.1f"|format(row.total_weight / 16.0) }} lbs)
+                    {% else %}
+                        N/A
+                    {% endif %}
+                </span>
+                <span class="stat-label">total weight</span>
+            </div>
+        </div>
+        {% endfor %}
     </div>
 </div>
 {% endif %}
@@ -95,7 +169,7 @@
 -->
 {% if report_data %}
 <div class="section">
-    <h2>Item Detail</h2>
+    <h2>Distributed — Item Detail</h2>
     <div class="table-responsive">
         <table class="data-table">
             <thead>
@@ -113,7 +187,7 @@
                     <td>{{ row.name }}</td>
                     <td>{{ row.barcode or "—" }}</td>
                     <td>
-                        <span class="badge badge-{{ 'purchased' if row.source == 'Purchased' else 'harvest' }}">
+                        <span class="badge badge-{{ source_badge(row.source) }}">
                             {{ row.source }}
                         </span>
                     </td>
@@ -125,9 +199,45 @@
         </table>
     </div>
 </div>
-{% elif summary is defined and not summary %}
+{% endif %}
+
+{% if received_data %}
+<div class="section">
+    <h2>Received — Item Detail</h2>
+    <div class="table-responsive">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Item</th>
+                    <th>Barcode</th>
+                    <th>Source</th>
+                    <th>Qty In</th>
+                    <th>Weight (oz)</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in received_data %}
+                <tr>
+                    <td>{{ row.name }}</td>
+                    <td>{{ row.barcode or "—" }}</td>
+                    <td>
+                        <span class="badge badge-{{ source_badge(row.source) }}">
+                            {{ row.source }}
+                        </span>
+                    </td>
+                    <td>{{ row.total_quantity or 0 }}</td>
+                    <td>{{ "%.1f"|format(row.total_weight) if row.total_weight else "—" }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endif %}
+
+{% if not report_data and not received_data %}
 <div class="empty-state">
-    <p>No distributions recorded for this date range.</p>
+    <p>No distributions or receipts recorded for this date range.</p>
 </div>
 {% endif %}
 {% endblock %}

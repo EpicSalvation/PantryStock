@@ -434,6 +434,12 @@ a:hover {
     color: #166534;
 }
 
+/* Neutral badge for sources added after the original two. */
+.badge-other {
+    background: #f3e8ff;
+    color: #6b21a8;
+}
+
 .badge-volunteer {
     background: #e0e7ff;
     color: #3730a3;
@@ -656,4 +662,174 @@ a:hover {
     font-size: 0.85rem;
     color: #6b7280;
     line-height: 1.6;
+}
+
+/* --- Dashboard tiles (index page) ---
+ * At-a-glance panel above the inventory list. Tiles that need attention
+ * get a coloured left edge; tiles are links to the page where you'd act.
+ */
+
+.dash-tiles {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    gap: 0.75rem;
+    margin-bottom: 1rem;
+}
+
+.dash-tile {
+    display: block;
+    background: white;
+    border-radius: 8px;
+    padding: 0.9rem 1rem;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+    border-left: 4px solid #e5e7eb;
+    color: inherit;
+}
+
+.dash-tile:hover {
+    text-decoration: none;
+}
+
+a.dash-tile:hover {
+    box-shadow: 0 2px 6px rgba(0,0,0,0.15);
+}
+
+.dash-attention {
+    border-left-color: #d97706;
+}
+
+.dash-alert {
+    border-left-color: #dc2626;
+}
+
+.dash-value {
+    display: block;
+    font-size: 1.6rem;
+    font-weight: 700;
+    color: #111827;
+}
+
+.dash-label {
+    display: block;
+    font-size: 0.8rem;
+    color: #6b7280;
+    line-height: 1.4;
+}
+
+/* --- Report nav strip (reports hub) --- */
+
+.report-nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
+/* --- Trends chart (monthly trends report) ---
+ * Pure-CSS stacked horizontal bars: one row per month, segments per source.
+ * 2px gaps in the surface colour separate segments; the data end (right)
+ * of each bar is rounded, the baseline (left) is square. Exact values live
+ * in the total label, the native tooltip, and the table below the chart.
+ */
+
+.trend-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin-bottom: 0.75rem;
+    font-size: 0.85rem;
+    color: #52514e;
+}
+
+.trend-key {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+}
+
+.trend-swatch {
+    width: 12px;
+    height: 12px;
+    border-radius: 3px;
+    display: inline-block;
+}
+
+.trend-chart {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.trend-row {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+}
+
+.trend-month {
+    flex: 0 0 64px;
+    text-align: right;
+    font-size: 0.8rem;
+    color: #6b7280;
+    white-space: nowrap;
+}
+
+.trend-track {
+    flex: 1;
+    display: flex;
+    gap: 2px; /* the surface gap between stacked segments */
+    min-height: 20px;
+}
+
+.trend-seg {
+    height: 20px;
+}
+
+.trend-seg:last-child {
+    border-radius: 0 4px 4px 0; /* rounded data end, square baseline */
+}
+
+.trend-total {
+    flex: 0 0 48px;
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: #111827;
+    font-variant-numeric: tabular-nums;
+}
+
+/* --- Print styles ---
+ * Used by the printable day summary (and anything else worth printing):
+ * strip the app chrome so only the report lands on paper.
+ */
+
+@media print {
+    .navbar,
+    .nav-toggle,
+    .flash-messages,
+    .no-print,
+    .btn {
+        display: none !important;
+    }
+
+    body {
+        background: white;
+    }
+
+    .container {
+        max-width: none;
+        padding: 0;
+    }
+
+    .section {
+        box-shadow: none;
+        border: none;
+        padding: 0.5rem 0;
+    }
+
+    .summary-card {
+        border: 1px solid #d1d5db;
+    }
+
+    .data-table th {
+        position: static;
+    }
 }

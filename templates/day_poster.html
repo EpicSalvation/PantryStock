@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ pantry_name }} — {{ pretty_date(day_date) }}</title>
+    <!--
+        The "beautiful" version of the day summary: a celebratory one-pager
+        for the bulletin board in the sanctuary. Standalone page (no app
+        chrome), styled to print on a single letter sheet. Warm palette,
+        one hero number, supporting stat tiles.
+    -->
+    <style>
+        :root {
+            --cream: #faf6ec;
+            --card: #ffffff;
+            --ink: #292420;
+            --ink-soft: #6b6257;
+            --green: #1d5c38;
+            --green-deep: #14432a;
+            --amber: #c07a1a;
+            --rose: #b9503f;
+        }
+
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background: var(--cream);
+            color: var(--ink);
+            -webkit-print-color-adjust: exact;
+            print-color-adjust: exact;
+        }
+
+        .toolbar {
+            display: flex;
+            gap: 0.5rem;
+            justify-content: center;
+            padding: 0.75rem;
+        }
+
+        .toolbar a, .toolbar button {
+            font: inherit;
+            font-size: 0.9rem;
+            padding: 0.5rem 1rem;
+            border: 1px solid #d6cdbe;
+            border-radius: 6px;
+            background: white;
+            color: var(--ink);
+            text-decoration: none;
+            cursor: pointer;
+        }
+
+        .poster {
+            max-width: 7.5in;
+            margin: 0 auto 2rem;
+            padding: 3rem 2.5rem 2.5rem;
+            background: var(--cream);
+            text-align: center;
+        }
+
+        /* Three-color band — the one decorative flourish. */
+        .band {
+            display: flex;
+            height: 8px;
+            border-radius: 4px;
+            overflow: hidden;
+            margin-bottom: 2.25rem;
+        }
+        .band span { flex: 1; }
+        .band span:nth-child(1) { background: var(--green); }
+        .band span:nth-child(2) { background: var(--amber); }
+        .band span:nth-child(3) { background: var(--rose); }
+
+        .eyebrow {
+            font-size: 0.95rem;
+            font-weight: 600;
+            letter-spacing: 0.18em;
+            text-transform: uppercase;
+            color: var(--amber);
+            margin-bottom: 0.5rem;
+        }
+
+        h1 {
+            font-size: 2.4rem;
+            line-height: 1.15;
+            color: var(--green-deep);
+            margin-bottom: 0.35rem;
+        }
+
+        .poster-date {
+            font-size: 1.15rem;
+            color: var(--ink-soft);
+            margin-bottom: 2.5rem;
+        }
+
+        .hero-value {
+            font-size: 7rem;
+            line-height: 1;
+            font-weight: 700;
+            color: var(--green);
+        }
+
+        .hero-label {
+            font-size: 1.5rem;
+            font-weight: 600;
+            color: var(--ink);
+            margin-top: 0.35rem;
+            margin-bottom: 2.5rem;
+        }
+
+        .tiles {
+            display: flex;
+            gap: 1rem;
+            justify-content: center;
+            flex-wrap: wrap;
+            margin-bottom: 2.5rem;
+        }
+
+        .tile {
+            background: var(--card);
+            border: 1px solid #e7dfd2;
+            border-radius: 12px;
+            padding: 1.25rem 1.75rem;
+            min-width: 150px;
+        }
+
+        .tile-value {
+            display: block;
+            font-size: 2.4rem;
+            font-weight: 600;
+            color: var(--green-deep);
+        }
+
+        .tile-label {
+            display: block;
+            font-size: 0.95rem;
+            color: var(--ink-soft);
+            margin-top: 0.15rem;
+        }
+
+        .message {
+            font-size: 1.2rem;
+            line-height: 1.6;
+            color: var(--ink);
+            max-width: 34rem;
+            margin: 0 auto 2rem;
+        }
+
+        .thanks {
+            font-size: 1.05rem;
+            font-weight: 600;
+            color: var(--rose);
+        }
+
+        .footer-rule {
+            width: 72px;
+            height: 3px;
+            border-radius: 2px;
+            background: var(--amber);
+            margin: 1.5rem auto 0;
+        }
+
+        @media print {
+            .toolbar { display: none; }
+            body { background: var(--cream); }
+            .poster { max-width: none; margin: 0; }
+            @page { size: letter portrait; margin: 0.5in; }
+        }
+    </style>
+</head>
+<body>
+    <div class="toolbar">
+        <button onclick="window.print()">Print Poster</button>
+        <a href="{{ url_for('day_summary', day_date=day_date) }}">Detailed Summary</a>
+        <a href="{{ url_for('reports') }}">Back to Reports</a>
+    </div>
+
+    <div class="poster">
+        <div class="band"><span></span><span></span><span></span></div>
+
+        <div class="eyebrow">Pantry Day</div>
+        <h1>{{ pantry_name }}</h1>
+        <div class="poster-date">{{ pretty_date(day_date) }}</div>
+
+        {% set households = pantry_day.households_served if pantry_day and pantry_day.households_served is not none else None %}
+        {% set individuals = pantry_day.individuals_served if pantry_day and pantry_day.individuals_served is not none else None %}
+
+        {% if individuals or households or items_out > 0 %}
+
+            {# The hero is the most human number we have for the day:
+               neighbors, then households, then items shared. #}
+            {% if individuals %}
+                <div class="hero-value">{{ "{:,}".format(individuals) }}</div>
+                <div class="hero-label">neighbors served</div>
+            {% elif households %}
+                <div class="hero-value">{{ "{:,}".format(households) }}</div>
+                <div class="hero-label">households served</div>
+            {% else %}
+                <div class="hero-value">{{ "{:,}".format(items_out) }}</div>
+                <div class="hero-label">items of food shared</div>
+            {% endif %}
+
+            <div class="tiles">
+                {% if individuals and households %}
+                <div class="tile">
+                    <span class="tile-value">{{ "{:,}".format(households) }}</span>
+                    <span class="tile-label">households</span>
+                </div>
+                {% endif %}
+                {% if (individuals or households) and items_out > 0 %}
+                <div class="tile">
+                    <span class="tile-value">{{ "{:,}".format(items_out) }}</span>
+                    <span class="tile-label">items of food shared</span>
+                </div>
+                {% endif %}
+                {% if pounds >= 1 %}
+                <div class="tile">
+                    <span class="tile-value">{{ "{:,}".format(pounds|round|int) }}</span>
+                    <span class="tile-label">pounds of food</span>
+                </div>
+                {% endif %}
+            </div>
+
+            <p class="message">
+                Every can, every box, every bag of groceries reached a
+                neighbor's table because of your generosity.
+            </p>
+            <p class="thanks">Thank you to our volunteers and donors!</p>
+
+        {% else %}
+            <p class="message">
+                Numbers for this pantry day haven't been entered yet.
+                Once counts are recorded on the Distribute page, this poster
+                fills in automatically.
+            </p>
+        {% endif %}
+
+        <div class="footer-rule"></div>
+    </div>
+</body>
+</html>

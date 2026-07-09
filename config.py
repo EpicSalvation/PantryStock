@@ -72,3 +72,17 @@ OFF_USER_AGENT = os.environ.get(
 # How many recent log lines to keep in memory for the admin Logs page. Older
 # lines are dropped as new ones arrive. Kept in memory only (see app.py).
 LOG_BUFFER_SIZE = int(os.environ.get("LOG_BUFFER_SIZE", "500"))
+
+# --- Reports ---
+
+# How far back (days) the shopping list looks when computing how fast each
+# category moves. Longer windows smooth out unusual pantry days; shorter ones
+# react faster to demand shifts.
+VELOCITY_WINDOW_DAYS = int(os.environ.get("VELOCITY_WINDOW_DAYS", "90"))
+
+# Default "expiring soon" horizon (days) for the dashboard tile and the
+# expiration report's initial view.
+EXPIRING_SOON_DAYS = int(os.environ.get("EXPIRING_SOON_DAYS", "30"))
+
+# Display name used on printable reports and the bulletin-board poster.
+PANTRY_DISPLAY_NAME = os.environ.get("PANTRY_DISPLAY_NAME", "Our Food Pantry")

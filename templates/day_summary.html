@@ -1,0 +1,99 @@
+{% extends "base.html" %}
+{% block title %}Day Summary {{ day_date }} — Pantry Tracker{% endblock %}
+
+{% block content %}
+<div class="page-header no-print">
+    <h1>Pantry Day Summary</h1>
+    <div class="header-actions">
+        <button class="btn btn-primary" onclick="window.print()">Print</button>
+        <a href="{{ url_for('day_poster', day_date=day_date) }}"
+           class="btn btn-secondary">Bulletin Poster</a>
+        <a href="{{ url_for('reports') }}" class="btn btn-sm btn-secondary">← Reports</a>
+    </div>
+</div>
+
+<!--
+    This page is the paper record for the binder: everything about one pantry
+    day on a single printable sheet. The print stylesheet strips the nav and
+    buttons, leaving just the report.
+-->
+<div class="section print-sheet">
+    <h2>{{ pretty_date(day_date) }}</h2>
+
+    {% if distributions %}
+    <div class="summary-cards">
+        <div class="summary-card">
+            <h3>Service</h3>
+            <div class="summary-stat">
+                <span class="stat-value">
+                    {{ pantry_day.households_served if pantry_day and pantry_day.households_served is not none else "—" }}
+                </span>
+                <span class="stat-label">households served</span>
+            </div>
+            <div class="summary-stat">
+                <span class="stat-value">
+                    {{ pantry_day.individuals_served if pantry_day and pantry_day.individuals_served is not none else "—" }}
+                </span>
+                <span class="stat-label">individuals served</span>
+            </div>
+        </div>
+        <div class="summary-card">
+            <h3>Food Distributed</h3>
+            <div class="summary-stat">
+                <span class="stat-value">{{ items_out }}</span>
+                <span class="stat-label">items</span>
+            </div>
+            <div class="summary-stat">
+                <span class="stat-value">
+                    {% if pounds > 0 %}{{ "%.0f"|format(pounds) }} lbs{% else %}—{% endif %}
+                </span>
+                <span class="stat-label">estimated weight</span>
+            </div>
+        </div>
+        {% for row in summary %}
+        <div class="summary-card">
+            <h3>{{ row.source }}</h3>
+            <div class="summary-stat">
+                <span class="stat-value">{{ row.total_quantity or 0 }}</span>
+                <span class="stat-label">items</span>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+
+    {% if pantry_day and pantry_day.notes %}
+    <p><strong>Notes:</strong> {{ pantry_day.notes }}</p>
+    {% endif %}
+
+    <h3 style="margin-top: 1rem;">Item Detail</h3>
+    <div class="table-responsive">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Item</th>
+                    <th>Source</th>
+                    <th>Qty Out</th>
+                    <th>Weight (oz)</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for d in distributions %}
+                <tr>
+                    <td>{{ d.name }}</td>
+                    <td>{{ d.source }}</td>
+                    <td>{{ d.quantity_out }}</td>
+                    <td>{{ "%.1f"|format(d.total_weight) if d.total_weight else "—" }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <div class="empty-state">
+        <p>No distributions recorded for this date.</p>
+        <p class="no-print">Enter counts on the
+           <a href="{{ url_for('distribute', date=day_date) }}">Distribute</a> page.</p>
+    </div>
+    {% endif %}
+</div>
+{% endblock %}

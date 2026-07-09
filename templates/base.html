@@ -42,6 +42,7 @@
             <a href="{{ url_for('shopping_list') }}">Shopping List</a>
             {% if session.get('role') == 'admin' %}
             <a href="{{ url_for('admin_categories') }}">Categories</a>
+            <a href="{{ url_for('admin_sources') }}">Sources</a>
             <a href="{{ url_for('admin_pins') }}">Admin</a>
             {% endif %}
             <a href="{{ url_for('logout') }}" class="logout-link">Logout</a>

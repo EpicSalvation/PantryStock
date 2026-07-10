@@ -19,10 +19,11 @@ import io
 import logging
 import os
 import time
+import zipfile
 import requests
 from collections import deque
 from functools import wraps
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, date
 
 from flask import (
     Flask, render_template, request, redirect, url_for,
@@ -145,6 +146,71 @@ def admin_required(f):
     return decorated
 
 
+@app.template_global()
+def source_badge(source):
+    """
+    CSS badge suffix for a source name. The two original sources keep their
+    established colours; any source added later gets the neutral badge.
+    """
+    return {"Purchased": "purchased", "Second Harvest": "harvest"}.get(source, "other")
+
+
+@app.template_global()
+def pretty_date(day_date):
+    """'2026-07-05' → 'Saturday, July 5, 2026' for printable reports."""
+    try:
+        parsed = datetime.strptime(day_date, "%Y-%m-%d")
+    except (TypeError, ValueError):
+        return day_date
+    return f"{parsed.strftime('%A, %B')} {parsed.day}, {parsed.year}"
+
+
+# Categorical chart palette (validated set — see the trends template). The two
+# original sources keep hues matching their badges (blue = Purchased,
+# green = Second Harvest); later sources take the remaining slots in fixed
+# order so a source's colour never changes as data comes and goes.
+CHART_PALETTE = ["#2a78d6", "#1baf7a", "#eda100", "#008300",
+                 "#4a3aa7", "#e34948", "#e87ba4", "#eb6834"]
+
+
+def _source_colors(source_names):
+    """Map each source name to a stable chart colour."""
+    fixed = {"Purchased": "#2a78d6", "Second Harvest": "#1baf7a"}
+    colors = {}
+    for name in source_names:
+        if name in fixed:
+            colors[name] = fixed[name]
+    remaining = [c for c in CHART_PALETTE if c not in colors.values()]
+    idx = 0
+    for name in source_names:
+        if name not in colors:
+            colors[name] = remaining[idx % len(remaining)]
+            idx += 1
+    return colors
+
+
+def _parse_date(raw, default):
+    """Validate a YYYY-MM-DD form/query value, falling back to a default."""
+    if raw:
+        try:
+            datetime.strptime(raw, "%Y-%m-%d")
+            return raw
+        except ValueError:
+            pass
+    return default
+
+
+def _parse_optional_int(raw):
+    """Blank → None, otherwise int (None on junk). For optional count fields."""
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
 def _parse_category_id(raw):
     """
     Normalise a category_id coming from a form <select>. The blank option
@@ -250,11 +316,25 @@ def logout():
 @login_required
 def index():
     """
-    Dashboard / inventory list. Shows all items with current quantities,
-    plus quick links to scan, receive, distribute, and report.
+    Dashboard / inventory list. An at-a-glance panel (stock on hand,
+    categories below target, expiring stock, last pantry day) sits above the
+    full item list so the state of the pantry is visible without opening a
+    report.
     """
     items = database.get_all_items()
-    return render_template("index.html", items=items)
+
+    shopping = database.get_shopping_list()
+    below_target = sum(1 for row in shopping if row["needed"] > 0)
+    expired, expiring = database.get_expiring_counts(config.EXPIRING_SOON_DAYS)
+    dashboard = {
+        "total_on_hand": database.get_total_on_hand(),
+        "below_target": below_target,
+        "expired": expired,
+        "expiring": expiring,
+        "expiring_days": config.EXPIRING_SOON_DAYS,
+        "last_day": database.get_last_pantry_day_summary(),
+    }
+    return render_template("index.html", items=items, dashboard=dashboard)
 
 
 # ---------------------------------------------------------------------------
@@ -378,12 +458,20 @@ def receive():
 
     if request.method == "POST":
         action = request.form.get("action")
+        today = datetime.now().strftime("%Y-%m-%d")
+        # When a delivery is entered the next morning, the received date can
+        # be backdated so the receiving report lands in the right period.
+        received_date = _parse_date(request.form.get("received_date"), today)
+        expiration = _parse_date(request.form.get("earliest_expiration"), None)
 
         if action == "add_to_existing":
             # Adding quantity to an existing item.
             item_id = int(request.form["item_id"])
             quantity = int(request.form["quantity"])
             new_qty = database.adjust_item_quantity(item_id, quantity)
+            database.record_receipt(item_id, quantity, received_date)
+            # New stock may expire sooner than what's already on the shelf.
+            database.update_item_expiration_if_earlier(item_id, expiration)
             item = database.get_item_by_id(item_id)
             flash(f"Added {quantity} to '{item['name']}'. New quantity: {new_qty}.", "success")
             return redirect(url_for("index"))
@@ -396,14 +484,21 @@ def receive():
             source = request.form["source"]
             category_id = _parse_category_id(request.form.get("category_id"))
 
+            if source not in database.get_source_names():
+                flash("Unknown source. Pick one from the list.", "danger")
+                return redirect(url_for("receive", barcode=item_barcode))
+
             # weight_per_unit is optional — parse it if provided.
             weight_str = request.form.get("weight_per_unit", "").strip()
             weight = float(weight_str) if weight_str else None
 
             try:
                 item_id = database.create_item(
-                    name, item_barcode, quantity, weight, source, category_id
+                    name, item_barcode, quantity, weight, source, category_id,
+                    earliest_expiration=expiration
                 )
+                if quantity > 0:
+                    database.record_receipt(item_id, quantity, received_date)
                 flash(f"Created '{name}' with quantity {quantity}.", "success")
                 return redirect(url_for("index"))
             except Exception as e:
@@ -425,6 +520,8 @@ def receive():
         product_name=product_name,
         existing_items=existing_items,
         categories=database.get_all_categories(),
+        sources=database.get_active_sources(),
+        today=datetime.now().strftime("%Y-%m-%d"),
     )
 
 
@@ -449,13 +546,70 @@ def edit_item(item_id):
         category_id = _parse_category_id(request.form.get("category_id"))
         weight_str = request.form.get("weight_per_unit", "").strip()
         weight = float(weight_str) if weight_str else None
+        expiration = _parse_date(request.form.get("earliest_expiration"), None)
 
-        database.update_item(item_id, name, barcode, quantity, weight, source, category_id)
+        if source not in database.get_source_names():
+            flash("Unknown source. Pick one from the list.", "danger")
+            return redirect(url_for("edit_item", item_id=item_id))
+
+        database.update_item(item_id, name, barcode, quantity, weight, source,
+                             category_id, earliest_expiration=expiration)
         flash(f"Updated '{name}'.", "success")
         return redirect(url_for("index"))
 
     return render_template(
-        "edit_item.html", item=item, categories=database.get_all_categories()
+        "edit_item.html", item=item,
+        categories=database.get_all_categories(),
+        sources=database.get_all_sources(),
+    )
+
+
+@app.route("/item/<int:item_id>/adjust", methods=["GET", "POST"])
+@login_required
+def adjust_item(item_id):
+    """
+    Stock adjustment with a reason — spoilage, expired product pulled from
+    the shelf, damage, miscounts. Unlike a plain quantity edit, this leaves
+    an audit record and feeds the waste report, so thrown-out food never
+    inflates (or hides inside) the distribution numbers.
+    """
+    item = database.get_item_by_id(item_id)
+    if not item:
+        flash("Item not found.", "danger")
+        return redirect(url_for("index"))
+
+    if request.method == "POST":
+        try:
+            quantity = int(request.form["quantity"])
+        except (KeyError, ValueError):
+            quantity = 0
+        direction = request.form.get("direction", "remove")
+        reason = request.form.get("reason", "Other")
+        if reason not in database.ADJUSTMENT_REASONS:
+            reason = "Other"
+        notes = request.form.get("notes", "").strip() or None
+        today = datetime.now().strftime("%Y-%m-%d")
+        adjusted_date = _parse_date(request.form.get("adjusted_date"), today)
+
+        if quantity <= 0:
+            flash("Enter a quantity greater than zero.", "warning")
+            return redirect(url_for("adjust_item", item_id=item_id))
+
+        delta = -quantity if direction == "remove" else quantity
+        new_qty = database.record_adjustment(item_id, delta, reason, notes,
+                                             adjusted_date)
+        verb = "Removed" if delta < 0 else "Added"
+        flash(
+            f"{verb} {quantity} of '{item['name']}' ({reason}). "
+            f"On-hand is now {new_qty}.",
+            "warning" if new_qty is not None and new_qty < 0 else "success"
+        )
+        return redirect(url_for("index"))
+
+    return render_template(
+        "adjust_item.html", item=item,
+        reasons=database.ADJUSTMENT_REASONS,
+        today=datetime.now().strftime("%Y-%m-%d"),
     )
 
 
@@ -488,19 +642,39 @@ def distribute():
     (e.g., entering yesterday's numbers the next morning).
     """
     today = datetime.now().strftime("%Y-%m-%d")
-    selected_date = request.args.get("date", today)
+    selected_date = _parse_date(request.args.get("date"), today)
+
+    # The rollover default: draw down the highest-priority source first
+    # (Second Harvest out of the box). Sources are app-defined now, so both
+    # the default and the selector options come from the sources table.
+    active_sources = database.get_active_sources()
+    source_names = database.get_source_names()
+    default_priority = active_sources[0]["name"] if active_sources else "Second Harvest"
 
     if request.method == "POST":
-        day_date = request.form["day_date"]
+        day_date = _parse_date(request.form.get("day_date"), today)
         pantry_day = database.get_or_create_pantry_day(day_date)
+
+        # Saving the day's headline numbers (households/individuals served,
+        # notes) shares this page with count entry — same form target,
+        # different action value.
+        if request.form.get("action") == "day_details":
+            database.update_pantry_day_details(
+                pantry_day["id"],
+                _parse_optional_int(request.form.get("households_served")),
+                _parse_optional_int(request.form.get("individuals_served")),
+                request.form.get("notes", "").strip() or None,
+            )
+            flash(f"Saved day details for {day_date}.", "success")
+            return redirect(url_for("distribute", date=day_date))
 
         # item_id is a *representative* row of the product group; the count is
         # entered for the whole product (both sources combined).
         item_id = int(request.form["item_id"])
         new_count = int(request.form["new_count"])
-        priority_source = request.form.get("priority_source", "Second Harvest")
-        if priority_source not in ("Second Harvest", "Purchased"):
-            priority_source = "Second Harvest"
+        priority_source = request.form.get("priority_source", default_priority)
+        if priority_source not in source_names:
+            priority_source = default_priority
         weight_str = request.form.get("total_weight", "").strip()
         total_weight = float(weight_str) if weight_str else None
 
@@ -560,6 +734,8 @@ def distribute():
         selected_date=selected_date,
         pantry_day=pantry_day,
         distributions=distributions,
+        sources=active_sources,
+        default_priority=default_priority,
     )
 
 
@@ -575,17 +751,23 @@ def reports():
     by item and by source. Also offers CSV export.
     """
     today = datetime.now().strftime("%Y-%m-%d")
-    start_date = request.args.get("start_date", today)
-    end_date = request.args.get("end_date", today)
+    start_date = _parse_date(request.args.get("start_date"), today)
+    end_date = _parse_date(request.args.get("end_date"), today)
 
     report_data = database.get_report_data(start_date, end_date)
     summary = database.get_report_summary(start_date, end_date)
+    served = database.get_served_summary(start_date, end_date)
+    received_summary = database.get_received_summary(start_date, end_date)
+    received_data = database.get_received_data(start_date, end_date)
     pantry_days = database.list_pantry_days()
 
     return render_template(
         "reports.html",
         report_data=report_data,
         summary=summary,
+        served=served,
+        received_summary=received_summary,
+        received_data=received_data,
         start_date=start_date,
         end_date=end_date,
         pantry_days=pantry_days,
@@ -609,6 +791,9 @@ def reports_csv():
 
     report_data = database.get_report_data(start_date, end_date)
     summary = database.get_report_summary(start_date, end_date)
+    served = database.get_served_summary(start_date, end_date)
+    received_summary = database.get_received_summary(start_date, end_date)
+    received_data = database.get_received_data(start_date, end_date)
 
     # Build CSV in memory. Using StringIO so we don't need temp files.
     output = io.StringIO()
@@ -619,8 +804,15 @@ def reports_csv():
     writer.writerow([f"Date Range: {start_date} to {end_date}"])
     writer.writerow([])
 
+    # Households/individuals served — the headline grant numbers.
+    writer.writerow(["Service Summary"])
+    writer.writerow(["Pantry Days", "Households Served", "Individuals Served"])
+    writer.writerow([served["pantry_days"], served["households"],
+                     served["individuals"]])
+    writer.writerow([])
+
     # Summary by source.
-    writer.writerow(["Source Summary"])
+    writer.writerow(["Distributed — Source Summary"])
     writer.writerow(["Source", "Total Quantity", "Total Weight (oz)"])
     for row in summary:
         writer.writerow([
@@ -630,8 +822,20 @@ def reports_csv():
         ])
     writer.writerow([])
 
+    # Received stock over the same range — funders often want received vs
+    # distributed side by side.
+    writer.writerow(["Received — Source Summary"])
+    writer.writerow(["Source", "Total Quantity", "Total Weight (oz)"])
+    for row in received_summary:
+        writer.writerow([
+            row["source"],
+            row["total_quantity"] or 0,
+            f"{row['total_weight']:.1f}" if row["total_weight"] else "N/A"
+        ])
+    writer.writerow([])
+
     # Detail rows — one per item.
-    writer.writerow(["Item Detail"])
+    writer.writerow(["Distributed — Item Detail"])
     writer.writerow(["Item Name", "Barcode", "Source", "Weight/Unit (oz)",
                       "Total Quantity Out", "Total Weight Out (oz)"])
     for row in report_data:
@@ -640,6 +844,19 @@ def reports_csv():
             row["barcode"] or "N/A",
             row["source"],
             row["weight_per_unit"] if row["weight_per_unit"] else "N/A",
+            row["total_quantity"] or 0,
+            f"{row['total_weight']:.1f}" if row["total_weight"] else "N/A"
+        ])
+    writer.writerow([])
+
+    writer.writerow(["Received — Item Detail"])
+    writer.writerow(["Item Name", "Barcode", "Source",
+                     "Total Quantity In", "Total Weight In (oz)"])
+    for row in received_data:
+        writer.writerow([
+            row["name"],
+            row["barcode"] or "N/A",
+            row["source"],
             row["total_quantity"] or 0,
             f"{row['total_weight']:.1f}" if row["total_weight"] else "N/A"
         ])
@@ -662,32 +879,61 @@ def shopping_list():
     category's target level and shows how many items are needed to get back up
     to target. This turns the pantry's target levels into an actionable buy
     list. `show_all` reveals categories already at/above target too.
+
+    Each row also carries consumption velocity — the category's average
+    movement per pantry day over the recent window — so fast movers stand
+    out even when they're technically still above target.
     """
-    rows = database.get_shopping_list()
+    rows = _shopping_list_with_velocity()
     show_all = request.args.get("show_all") == "1"
     return render_template(
         "shopping_list.html",
         rows=rows,
         show_all=show_all,
         has_categories=bool(rows),
+        velocity_window=config.VELOCITY_WINDOW_DAYS,
     )
+
+
+def _shopping_list_with_velocity():
+    """
+    Shopping-list rows annotated with avg_per_day (average items distributed
+    per pantry day over the velocity window) and days_left (pantry days until
+    the category runs dry at that pace; None when it isn't moving).
+    """
+    rows = database.get_shopping_list()
+    window_start = (
+        datetime.now() - timedelta(days=config.VELOCITY_WINDOW_DAYS)
+    ).strftime("%Y-%m-%d")
+    today = datetime.now().strftime("%Y-%m-%d")
+    per_category, day_count = database.get_category_velocity(window_start, today)
+
+    for row in rows:
+        total_out = per_category.get(row["id"], 0)
+        avg = (total_out / day_count) if day_count else 0
+        row["avg_per_day"] = avg
+        row["days_left"] = (row["current_stock"] / avg) if avg > 0 else None
+    return rows
 
 
 @app.route("/reports/shopping-list/csv")
 @login_required
 def shopping_list_csv():
     """Export the shopping list as CSV for printing or sharing."""
-    rows = database.get_shopping_list()
+    rows = _shopping_list_with_velocity()
 
     output = io.StringIO()
     writer = csv.writer(output)
     writer.writerow(["Pantry Shopping List"])
     writer.writerow([f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M')}"])
     writer.writerow([])
-    writer.writerow(["Category", "Target Level", "Current Stock", "Needed"])
+    writer.writerow(["Category", "Target Level", "Current Stock", "Needed",
+                     "Avg Out / Pantry Day", "Pantry Days of Stock Left"])
     for row in rows:
         writer.writerow([
-            row["name"], row["target_level"], row["current_stock"], row["needed"]
+            row["name"], row["target_level"], row["current_stock"], row["needed"],
+            f"{row['avg_per_day']:.1f}",
+            f"{row['days_left']:.1f}" if row["days_left"] is not None else "N/A",
         ])
 
     response = make_response(output.getvalue())
@@ -696,6 +942,298 @@ def shopping_list_csv():
         "attachment; filename=pantry_shopping_list.csv"
     )
     return response
+
+
+# ---------------------------------------------------------------------------
+# Reporting — trends, slow movers, expiration, waste, day summaries
+# ---------------------------------------------------------------------------
+
+def _default_trends_start():
+    """First day of the month 11 months back — a rolling 12-month window."""
+    first = date.today().replace(day=1)
+    year, month = first.year, first.month - 11
+    while month <= 0:
+        month += 12
+        year -= 1
+    return date(year, month, 1).strftime("%Y-%m-%d")
+
+
+def _build_trends(start_date, end_date):
+    """
+    Pivot the monthly trend queries into one row per month for the template:
+    per-source distributed quantities, distributed/received totals and
+    weights, and households/individuals served.
+    """
+    dist_rows = database.get_monthly_distribution_trends(start_date, end_date)
+    recv_rows = database.get_monthly_received_trends(start_date, end_date)
+    served_rows = database.get_monthly_served_trends(start_date, end_date)
+
+    # Sources in their configured order — the fixed order keeps each source's
+    # chart colour stable no matter which months are in view.
+    source_order = [s["name"] for s in database.get_all_sources()]
+    seen = {r["source"] for r in dist_rows} | {r["source"] for r in recv_rows}
+    sources = [s for s in source_order if s in seen]
+    colors = _source_colors(source_order)
+
+    months = sorted(
+        {r["month"] for r in dist_rows} | {r["month"] for r in recv_rows}
+    )
+    by_month = {}
+    for m in months:
+        by_month[m] = {
+            "month": m,
+            "label": datetime.strptime(m, "%Y-%m").strftime("%b %Y"),
+            "dist": {s: 0 for s in sources},
+            "dist_total": 0,
+            "dist_weight": 0.0,
+            "recv_total": 0,
+            "recv_weight": 0.0,
+            "households": None,
+            "individuals": None,
+        }
+    for r in dist_rows:
+        entry = by_month[r["month"]]
+        entry["dist"][r["source"]] = r["total_quantity"] or 0
+        entry["dist_total"] += r["total_quantity"] or 0
+        entry["dist_weight"] += r["total_weight"] or 0
+    for r in recv_rows:
+        entry = by_month[r["month"]]
+        entry["recv_total"] += r["total_quantity"] or 0
+        entry["recv_weight"] += r["total_weight"] or 0
+    for r in served_rows:
+        if r["month"] in by_month:
+            by_month[r["month"]]["households"] = r["households"]
+            by_month[r["month"]]["individuals"] = r["individuals"]
+
+    rows = [by_month[m] for m in months]
+    max_total = max((row["dist_total"] for row in rows), default=0)
+    return rows, sources, colors, max_total
+
+
+@app.route("/reports/trends")
+@login_required
+def trends():
+    """
+    Month-over-month view of the pantry's activity: items distributed (by
+    source, charted), pounds out, stock received, and households served.
+    This is the shape boards and grant renewals ask for.
+    """
+    today = datetime.now().strftime("%Y-%m-%d")
+    start_date = _parse_date(request.args.get("start_date"), _default_trends_start())
+    end_date = _parse_date(request.args.get("end_date"), today)
+
+    rows, sources, colors, max_total = _build_trends(start_date, end_date)
+    return render_template(
+        "report_trends.html",
+        rows=rows,
+        sources=sources,
+        colors=colors,
+        max_total=max_total,
+        start_date=start_date,
+        end_date=end_date,
+    )
+
+
+@app.route("/reports/trends/csv")
+@login_required
+def trends_csv():
+    """Export the monthly trends as CSV."""
+    today = datetime.now().strftime("%Y-%m-%d")
+    start_date = _parse_date(request.args.get("start_date"), _default_trends_start())
+    end_date = _parse_date(request.args.get("end_date"), today)
+    rows, sources, _colors, _max = _build_trends(start_date, end_date)
+
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["Pantry Monthly Trends"])
+    writer.writerow([f"Date Range: {start_date} to {end_date}"])
+    writer.writerow([])
+    header = ["Month"] + [f"Distributed — {s}" for s in sources] + [
+        "Distributed Total", "Distributed Weight (lbs)",
+        "Received Total", "Received Weight (lbs)",
+        "Households Served", "Individuals Served",
+    ]
+    writer.writerow(header)
+    for row in rows:
+        writer.writerow(
+            [row["label"]]
+            + [row["dist"].get(s, 0) for s in sources]
+            + [
+                row["dist_total"],
+                f"{row['dist_weight'] / 16.0:.1f}" if row["dist_weight"] else "N/A",
+                row["recv_total"],
+                f"{row['recv_weight'] / 16.0:.1f}" if row["recv_weight"] else "N/A",
+                row["households"] if row["households"] is not None else "N/A",
+                row["individuals"] if row["individuals"] is not None else "N/A",
+            ]
+        )
+
+    response = make_response(output.getvalue())
+    response.headers["Content-Type"] = "text/csv; charset=utf-8"
+    response.headers["Content-Disposition"] = (
+        f"attachment; filename=pantry_trends_{start_date}_to_{end_date}.csv"
+    )
+    return response
+
+
+@app.route("/reports/slow-movers")
+@login_required
+def slow_movers():
+    """
+    Items with stock that haven't been distributed in N days — the stuff to
+    move to the front of the table before it expires.
+    """
+    try:
+        days = int(request.args.get("days", "30"))
+    except ValueError:
+        days = 30
+    days = max(1, min(days, 365))
+    items = database.get_slow_movers(days)
+    return render_template("report_slow_movers.html", items=items, days=days)
+
+
+@app.route("/reports/expiring")
+@login_required
+def expiring():
+    """Items whose earliest expiration falls within the selected horizon."""
+    try:
+        days = int(request.args.get("days", str(config.EXPIRING_SOON_DAYS)))
+    except ValueError:
+        days = config.EXPIRING_SOON_DAYS
+    days = max(1, min(days, 365))
+    items = database.get_expiring_items(days)
+    today = datetime.now().strftime("%Y-%m-%d")
+    return render_template("report_expiring.html", items=items, days=days,
+                           today=today)
+
+
+@app.route("/reports/waste")
+@login_required
+def waste_report():
+    """
+    Adjustment history for a date range, grouped by reason. This is the
+    spoilage/waste record for food-safety logs — separate from distributions
+    so waste never pollutes the "food given out" numbers.
+    """
+    today = datetime.now().strftime("%Y-%m-%d")
+    default_start = (datetime.now() - timedelta(days=30)).strftime("%Y-%m-%d")
+    start_date = _parse_date(request.args.get("start_date"), default_start)
+    end_date = _parse_date(request.args.get("end_date"), today)
+
+    summary = database.get_adjustment_summary(start_date, end_date)
+    detail = database.get_adjustments(start_date, end_date)
+    return render_template(
+        "report_waste.html",
+        summary=summary,
+        detail=detail,
+        start_date=start_date,
+        end_date=end_date,
+    )
+
+
+@app.route("/reports/waste/csv")
+@login_required
+def waste_csv():
+    """Export the adjustment/waste log as CSV."""
+    today = datetime.now().strftime("%Y-%m-%d")
+    default_start = (datetime.now() - timedelta(days=30)).strftime("%Y-%m-%d")
+    start_date = _parse_date(request.args.get("start_date"), default_start)
+    end_date = _parse_date(request.args.get("end_date"), today)
+
+    summary = database.get_adjustment_summary(start_date, end_date)
+    detail = database.get_adjustments(start_date, end_date)
+
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["Pantry Waste & Adjustments Report"])
+    writer.writerow([f"Date Range: {start_date} to {end_date}"])
+    writer.writerow([])
+    writer.writerow(["Summary by Reason"])
+    writer.writerow(["Reason", "Entries", "Quantity Removed", "Net Change"])
+    for row in summary:
+        writer.writerow([row["reason"], row["entry_count"],
+                         row["quantity_removed"], row["net_change"]])
+    writer.writerow([])
+    writer.writerow(["Detail"])
+    writer.writerow(["Date", "Item", "Source", "Change", "Reason", "Notes"])
+    for row in detail:
+        writer.writerow([row["adjusted_date"], row["name"], row["source"],
+                         row["quantity_change"], row["reason"],
+                         row["notes"] or ""])
+
+    response = make_response(output.getvalue())
+    response.headers["Content-Type"] = "text/csv; charset=utf-8"
+    response.headers["Content-Disposition"] = (
+        f"attachment; filename=pantry_waste_{start_date}_to_{end_date}.csv"
+    )
+    return response
+
+
+def _day_report_data(day_date):
+    """
+    Everything the day summary and poster need for one pantry day: the day
+    row, distribution details, per-source totals, and best-effort pounds
+    (recorded weights, falling back to quantity × weight_per_unit).
+    """
+    pantry_day = database.get_pantry_day_by_date(day_date)
+    distributions = []
+    if pantry_day:
+        distributions = database.get_distributions_for_day(pantry_day["id"])
+
+    items_out = sum(d["quantity_out"] for d in distributions if d["quantity_out"] > 0)
+    ounces = 0.0
+    for d in distributions:
+        if d["quantity_out"] <= 0:
+            continue
+        if d["total_weight"]:
+            ounces += d["total_weight"]
+        elif d["weight_per_unit"]:
+            ounces += d["quantity_out"] * d["weight_per_unit"]
+    summary = database.get_report_summary(day_date, day_date)
+
+    return {
+        "pantry_day": pantry_day,
+        "distributions": distributions,
+        "summary": summary,
+        "items_out": items_out,
+        "pounds": ounces / 16.0,
+    }
+
+
+@app.route("/reports/day/<day_date>")
+@login_required
+def day_summary(day_date):
+    """
+    One-page printable summary of a single pantry day — the paper record
+    for the binder. Print styles strip the navigation and buttons.
+    """
+    day_date = _parse_date(day_date, None)
+    if not day_date:
+        flash("Invalid date.", "danger")
+        return redirect(url_for("reports"))
+    data = _day_report_data(day_date)
+    return render_template("day_summary.html", day_date=day_date, **data)
+
+
+@app.route("/reports/day/<day_date>/poster")
+@login_required
+def day_poster(day_date):
+    """
+    The bulletin-board version: a celebratory one-pager of the day's impact
+    (neighbors served, items shared, pounds of food) suitable for printing
+    and hanging in the sanctuary. Standalone page — no app chrome.
+    """
+    day_date = _parse_date(day_date, None)
+    if not day_date:
+        flash("Invalid date.", "danger")
+        return redirect(url_for("reports"))
+    data = _day_report_data(day_date)
+    return render_template(
+        "day_poster.html",
+        day_date=day_date,
+        pantry_name=config.PANTRY_DISPLAY_NAME,
+        **data
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -858,6 +1396,152 @@ def admin_delete_category(category_id):
     database.delete_category(category_id)
     flash("Category deleted. Items in it are now uncategorised.", "success")
     return redirect(url_for("admin_categories"))
+
+
+# ---------------------------------------------------------------------------
+# Admin routes — source management
+# ---------------------------------------------------------------------------
+
+def _parse_priority(raw):
+    """Parse a deduct-priority form value (default 100, floor 0)."""
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return 100
+    return value if value >= 0 else 0
+
+
+@app.route("/admin/sources", methods=["GET"])
+@admin_required
+def admin_sources():
+    """
+    Manage stock sources. Sources used to be hard-coded (Purchased / Second
+    Harvest); defining them here lets the pantry add TEFAP or split donation
+    streams. The deduction priority controls distribution rollover order.
+    """
+    sources = database.get_all_sources()
+    usage = {s["name"]: database.count_items_for_source(s["name"]) for s in sources}
+    return render_template("admin_sources.html", sources=sources, usage=usage)
+
+
+@app.route("/admin/sources/add", methods=["POST"])
+@admin_required
+def admin_add_source():
+    """Create a new source."""
+    name = request.form.get("name", "").strip()
+    priority = _parse_priority(request.form.get("deduct_priority"))
+
+    if not name:
+        flash("Source name cannot be empty.", "danger")
+        return redirect(url_for("admin_sources"))
+
+    try:
+        database.add_source(name, priority)
+        flash(f"Added source '{name}'.", "success")
+    except Exception as e:
+        if "UNIQUE" in str(e).upper():
+            flash(f"A source named '{name}' already exists.", "warning")
+        else:
+            raise
+    return redirect(url_for("admin_sources"))
+
+
+@app.route("/admin/sources/<int:source_id>/update", methods=["POST"])
+@admin_required
+def admin_update_source(source_id):
+    """Rename a source and/or change its priority or active state."""
+    name = request.form.get("name", "").strip()
+    priority = _parse_priority(request.form.get("deduct_priority"))
+    active = request.form.get("active") == "1"
+
+    if not name:
+        flash("Source name cannot be empty.", "danger")
+        return redirect(url_for("admin_sources"))
+
+    try:
+        database.update_source(source_id, name, priority, active)
+        flash("Source updated.", "success")
+    except Exception as e:
+        if "UNIQUE" in str(e).upper():
+            flash(f"A source named '{name}' already exists.", "warning")
+        else:
+            raise
+    return redirect(url_for("admin_sources"))
+
+
+@app.route("/admin/sources/<int:source_id>/delete", methods=["POST"])
+@admin_required
+def admin_delete_source(source_id):
+    """
+    Delete a source — only when no items use it. Sources with inventory
+    history should be deactivated instead so old reports keep meaning.
+    """
+    sources = database.get_all_sources()
+    target = next((s for s in sources if s["id"] == source_id), None)
+    if not target:
+        flash("Source not found.", "danger")
+        return redirect(url_for("admin_sources"))
+
+    if database.count_items_for_source(target["name"]) > 0:
+        flash(
+            f"'{target['name']}' has inventory items. Deactivate it instead "
+            "of deleting so historical reports stay accurate.",
+            "warning"
+        )
+        return redirect(url_for("admin_sources"))
+
+    database.delete_source(source_id)
+    flash(f"Deleted source '{target['name']}'.", "success")
+    return redirect(url_for("admin_sources"))
+
+
+# ---------------------------------------------------------------------------
+# Admin routes — backup
+# ---------------------------------------------------------------------------
+
+@app.route("/admin/backup/database")
+@admin_required
+def admin_backup_database():
+    """
+    Download a consistent snapshot of the SQLite database. One click, one
+    file — cheap insurance for a volunteer-run org whose hosting account
+    would otherwise hold the only copy of years of grant data.
+    """
+    data = database.backup_database_bytes()
+    stamp = datetime.now().strftime("%Y%m%d_%H%M")
+    response = make_response(data)
+    response.headers["Content-Type"] = "application/octet-stream"
+    response.headers["Content-Disposition"] = (
+        f"attachment; filename=pantry_backup_{stamp}.db"
+    )
+    return response
+
+
+@app.route("/admin/backup/csv")
+@admin_required
+def admin_backup_csv():
+    """
+    Download every data table as CSVs in one zip — a database backup a
+    human can open in a spreadsheet. PINs and rate-limit data are excluded.
+    """
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+        for table in database.EXPORT_TABLES:
+            columns, rows = database.export_table(table)
+            out = io.StringIO()
+            writer = csv.writer(out)
+            writer.writerow(columns)
+            for row in rows:
+                writer.writerow([row[c] for c in columns])
+            zf.writestr(f"{table}.csv", out.getvalue())
+
+    stamp = datetime.now().strftime("%Y%m%d_%H%M")
+    response = make_response(buffer.getvalue())
+    response.headers["Content-Type"] = "application/zip"
+    response.headers["Content-Disposition"] = (
+        f"attachment; filename=pantry_export_{stamp}.zip"
+    )
+    return response
 
 
 # ---------------------------------------------------------------------------

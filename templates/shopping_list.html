@@ -15,7 +15,7 @@
 <div class="section">
     <p class="help-text">
         For each category, this compares the target level against current stock
-        (both sources combined) and shows how many items to buy to get back up
+        (all sources combined) and shows how many items to buy to get back up
         to target. Set target levels on the
         {% if session.get('role') == 'admin' %}
         <a href="{{ url_for('admin_categories') }}">Categories</a> page.
@@ -64,6 +64,8 @@
                     <th>Target</th>
                     <th>On Hand</th>
                     <th>Need to Buy</th>
+                    <th>Avg Out / Pantry Day</th>
+                    <th>Pantry Days Left</th>
                 </tr>
             </thead>
             <tbody>
@@ -75,11 +77,29 @@
                     <td class="{% if row.needed > 0 %}qty-warning{% endif %}">
                         <strong>{{ row.needed }}</strong>
                     </td>
+                    <td>{{ "%.1f"|format(row.avg_per_day) }}</td>
+                    <!--
+                        On-hand ÷ average per pantry day: roughly how many more
+                        pantry days this category lasts at its recent pace. Red
+                        under 2 days — a fast mover can need buying even while
+                        it's technically above target.
+                    -->
+                    <td class="{% if row.days_left is not none and row.days_left < 2 %}qty-warning{% endif %}">
+                        {% if row.days_left is not none %}
+                            ~{{ "%.1f"|format(row.days_left) }}
+                        {% else %}
+                            —
+                        {% endif %}
+                    </td>
                 </tr>
                 {% endfor %}
             </tbody>
         </table>
     </div>
+    <p class="help-text" style="margin-top: 0.5rem;">
+        Averages use distributions from the last {{ velocity_window }} days.
+        "—" means the category hasn't moved in that window.
+    </p>
 </div>
 {% else %}
 <div class="empty-state">

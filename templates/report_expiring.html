@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block title %}Expiring Soon — Pantry Tracker{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <h1>Expiring Soon</h1>
+    <a href="{{ url_for('reports') }}" class="btn btn-sm btn-secondary">← Reports</a>
+</div>
+
+<div class="section">
+    <p class="help-text">
+        Stocked items whose earliest expiration falls within the next
+        <strong>{{ days }} days</strong>, soonest first. Dates are entered on
+        the Receive and Edit pages. Put these at the front of the table —
+        and when something has to be thrown out, record it with
+        <strong>Adjust</strong> so it lands on the waste report.
+    </p>
+    <div class="quick-dates">
+        {% for d in [14, 30, 60, 90] %}
+        <a href="{{ url_for('expiring', days=d) }}"
+           class="btn btn-sm {% if days == d %}btn-primary{% else %}btn-secondary{% endif %}">
+            {{ d }} days
+        </a>
+        {% endfor %}
+    </div>
+</div>
+
+{% if items %}
+<div class="section">
+    <div class="table-responsive">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Expires</th>
+                    <th>Item</th>
+                    <th>Source</th>
+                    <th>Category</th>
+                    <th>On Hand</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for item in items %}
+                <tr>
+                    <td class="{% if item.earliest_expiration < today %}qty-warning{% endif %}">
+                        <strong>{{ item.earliest_expiration }}</strong>
+                        {% if item.earliest_expiration < today %} (expired){% endif %}
+                    </td>
+                    <td>{{ item.name }}</td>
+                    <td>
+                        <span class="badge badge-{{ source_badge(item.source) }}">
+                            {{ item.source }}
+                        </span>
+                    </td>
+                    <td>{{ item.category_name or "—" }}</td>
+                    <td>{{ item.quantity }}</td>
+                    <td class="action-cell">
+                        <a href="{{ url_for('adjust_item', item_id=item.id) }}"
+                           class="btn btn-sm btn-secondary">Adjust</a>
+                        <a href="{{ url_for('edit_item', item_id=item.id) }}"
+                           class="btn btn-sm btn-secondary">Edit</a>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% else %}
+<div class="empty-state">
+    <p>Nothing expires within {{ days }} days. 🎉</p>
+    <p>Expiration dates are optional — add them when receiving stock to make
+       this report useful.</p>
+</div>
+{% endif %}
+{% endblock %}

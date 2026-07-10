@@ -152,14 +152,15 @@
                 resultsEl.style.display = 'block';
 
                 if (data.items.length > 0) {
-                    // Barcode exists — show matching items. There may be 1 or 2
-                    // (one per source: Purchased / Second Harvest).
+                    // Barcode exists — show matching items. There may be
+                    // several (one per source).
                     var html = '<h3>Item(s) found:</h3>';
                     data.items.forEach(function(item) {
+                        var badge = item.source === 'Purchased' ? 'purchased' :
+                                    (item.source === 'Second Harvest' ? 'harvest' : 'other');
                         html += '<div class="result-card">';
                         html += '<strong>' + escapeHtml(item.name) + '</strong>';
-                        html += ' <span class="badge badge-' +
-                                (item.source === 'Purchased' ? 'purchased' : 'harvest') +
+                        html += ' <span class="badge badge-' + badge +
                                 '">' + escapeHtml(item.source) + '</span>';
                         html += '<div>Current qty: ' + item.quantity + '</div>';
                         html += '<a href="/receive?barcode=' + encodeURIComponent(barcode) +

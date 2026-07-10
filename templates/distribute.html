@@ -23,6 +23,40 @@
 </div>
 
 <!--
+    Day-level details: households/individuals served and notes. These are the
+    headline numbers grant reports ask for, so they're captured on the same
+    page where the day's counts get entered.
+-->
+<div class="section">
+    <h2>Pantry Day Details</h2>
+    <form method="POST">
+        <input type="hidden" name="action" value="day_details">
+        <input type="hidden" name="day_date" value="{{ selected_date }}">
+        <div class="form-row">
+            <div class="form-group">
+                <label for="households_served">Households served:</label>
+                <input type="number" id="households_served" name="households_served"
+                       min="0" inputmode="numeric"
+                       value="{{ pantry_day.households_served if pantry_day.households_served is not none }}">
+            </div>
+            <div class="form-group">
+                <label for="individuals_served">Individuals served:</label>
+                <input type="number" id="individuals_served" name="individuals_served"
+                       min="0" inputmode="numeric"
+                       value="{{ pantry_day.individuals_served if pantry_day.individuals_served is not none }}">
+            </div>
+        </div>
+        <div class="form-group">
+            <label for="notes">Notes:</label>
+            <input type="text" id="notes" name="notes"
+                   placeholder="e.g., holiday rush, short two volunteers"
+                   value="{{ pantry_day.notes or '' }}">
+        </div>
+        <button type="submit" class="btn btn-secondary">Save Day Details</button>
+    </form>
+</div>
+
+<!--
     Distribution entry form. Volunteer selects an item, then enters the
     *remaining* stock count after the pantry day. The page works out how much
     was distributed (previous on-hand - new count) and sets on-hand to the
@@ -33,12 +67,14 @@
     <h2>Record Post-Pantry Count</h2>
     <p class="help-text">
         Enter the stock remaining for each <strong>product</strong> after the
-        pantry day (both sources combined). The amount distributed is
+        pantry day (all sources combined). The amount distributed is
         calculated automatically and deducted from
-        <strong>Second Harvest first</strong>, rolling any overflow into
-        Purchased. Switch the priority below to draw down Purchased first.
+        <strong>{{ default_priority }} first</strong>, rolling any overflow
+        into the other sources in priority order. Switch the priority below to
+        draw down a different source first.
     </p>
     <form method="POST">
+        <input type="hidden" name="action" value="record_count">
         <input type="hidden" name="day_date" value="{{ selected_date }}">
 
         <div class="form-group">
@@ -55,8 +91,7 @@
                 {% for g in groups %}
                 <option value="{{ g.rep_id }}">
                     {{ g.name }} — On hand: {{ g.total_quantity }}
-                    (SH: {{ g.sources.get('Second Harvest', 0) }},
-                    Purchased: {{ g.sources.get('Purchased', 0) }})
+                    ({% for src, qty in g.sources.items() %}{{ src }}: {{ qty }}{% if not loop.last %}, {% endif %}{% endfor %})
                 </option>
                 {% endfor %}
             </select>
@@ -81,8 +116,11 @@
                 source automatically.
             -->
             <select id="priority_source" name="priority_source">
-                <option value="Second Harvest" selected>Second Harvest (then Purchased)</option>
-                <option value="Purchased">Purchased (then Second Harvest)</option>
+                {% for s in sources %}
+                <option value="{{ s.name }}" {% if s.name == default_priority %}selected{% endif %}>
+                    {{ s.name }} first
+                </option>
+                {% endfor %}
             </select>
         </div>
 
@@ -121,7 +159,15 @@
 -->
 {% if distributions %}
 <div class="section">
-    <h2>Distributions for {{ selected_date }}</h2>
+    <div class="page-header">
+        <h2>Distributions for {{ selected_date }}</h2>
+        <div class="header-actions">
+            <a href="{{ url_for('day_summary', day_date=selected_date) }}"
+               class="btn btn-sm btn-secondary">Printable Summary</a>
+            <a href="{{ url_for('day_poster', day_date=selected_date) }}"
+               class="btn btn-sm btn-secondary">Bulletin Poster</a>
+        </div>
+    </div>
     <div class="table-responsive">
         <table class="data-table">
             <thead>
@@ -137,7 +183,7 @@
                 <tr>
                     <td>{{ d.name }}</td>
                     <td>
-                        <span class="badge badge-{{ 'purchased' if d.source == 'Purchased' else 'harvest' }}">
+                        <span class="badge badge-{{ source_badge(d.source) }}">
                             {{ d.source }}
                         </span>
                     </td>

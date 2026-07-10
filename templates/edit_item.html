@@ -36,10 +36,27 @@
 
         <div class="form-group">
             <label for="source">Source: *</label>
+            <!--
+                Lists every source (even deactivated ones) so an item on a
+                retired source can still be edited without forcibly moving it.
+            -->
             <select id="source" name="source" required>
-                <option value="Purchased" {% if item.source == 'Purchased' %}selected{% endif %}>Purchased</option>
-                <option value="Second Harvest" {% if item.source == 'Second Harvest' %}selected{% endif %}>Second Harvest</option>
+                {% for s in sources %}
+                <option value="{{ s.name }}" {% if item.source == s.name %}selected{% endif %}>
+                    {{ s.name }}{% if not s.active %} (inactive){% endif %}
+                </option>
+                {% endfor %}
             </select>
+        </div>
+
+        <div class="form-group">
+            <label for="earliest_expiration">Earliest expiration:</label>
+            <!--
+                The soonest-to-expire stock on the shelf. Clear it or push it
+                out when the old stock rotates off the shelf.
+            -->
+            <input type="date" id="earliest_expiration" name="earliest_expiration"
+                   value="{{ item.earliest_expiration or '' }}">
         </div>
 
         <div class="form-group">
@@ -57,5 +74,14 @@
             <a href="{{ url_for('index') }}" class="btn btn-secondary">Cancel</a>
         </div>
     </form>
+</div>
+
+<div class="section">
+    <p class="help-text">
+        Throwing out spoiled or expired stock? Use
+        <a href="{{ url_for('adjust_item', item_id=item.id) }}">Adjust Stock</a>
+        instead of editing the quantity — it records the reason so waste shows
+        up on the waste report instead of silently disappearing.
+    </p>
 </div>
 {% endblock %}

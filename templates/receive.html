@@ -19,7 +19,7 @@
     {% for item in existing_items %}
     <div class="result-card">
         <h3>{{ item.name }}
-            <span class="badge badge-{{ 'purchased' if item.source == 'Purchased' else 'harvest' }}">
+            <span class="badge badge-{{ source_badge(item.source) }}">
                 {{ item.source }}
             </span>
         </h3>
@@ -33,6 +33,26 @@
                     <label for="quantity-{{ item.id }}">Quantity to add:</label>
                     <input type="number" id="quantity-{{ item.id }}" name="quantity"
                            min="1" value="1" inputmode="numeric" required>
+                </div>
+                <div class="form-group">
+                    <label for="received-date-{{ item.id }}">Received date:</label>
+                    <!--
+                        Feeds the receiving log — backdate it when entering
+                        yesterday's delivery so the report lands in the right
+                        period.
+                    -->
+                    <input type="date" id="received-date-{{ item.id }}"
+                           name="received_date" value="{{ today }}">
+                </div>
+                <div class="form-group">
+                    <label for="expiration-{{ item.id }}">Expiration (optional):</label>
+                    <!--
+                        Only tightens the item's earliest-expiration date — it
+                        updates the item when this stock expires sooner than
+                        what's already recorded.
+                    -->
+                    <input type="date" id="expiration-{{ item.id }}"
+                           name="earliest_expiration">
                 </div>
                 <button type="submit" class="btn btn-primary">Add Stock</button>
             </div>
@@ -101,14 +121,30 @@
         <div class="form-group">
             <label for="source">Source: *</label>
             <!--
-                Only two options: "Purchased" (pantry bought it) or
-                "Second Harvest" (donated by the food bank). The spec says
-                to track these separately for reporting.
+                Sources are defined on the admin Sources page (originally just
+                Purchased and Second Harvest). Tracked separately per source
+                for funder reporting.
             -->
             <select id="source" name="source" required>
-                <option value="Purchased">Purchased</option>
-                <option value="Second Harvest">Second Harvest</option>
+                {% for s in sources %}
+                <option value="{{ s.name }}">{{ s.name }}</option>
+                {% endfor %}
             </select>
+        </div>
+
+        <div class="form-group">
+            <label for="received_date">Received date:</label>
+            <input type="date" id="received_date" name="received_date"
+                   value="{{ today }}">
+        </div>
+
+        <div class="form-group">
+            <label for="earliest_expiration">Earliest expiration (optional):</label>
+            <!--
+                Coarse expiration tracking: the soonest-to-expire stock on the
+                shelf for this item. Drives the "expiring soon" report.
+            -->
+            <input type="date" id="earliest_expiration" name="earliest_expiration">
         </div>
 
         <div class="form-group">

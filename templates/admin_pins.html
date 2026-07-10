@@ -106,4 +106,28 @@
         (set during first installation) should be changed immediately.
     </p>
 </div>
+
+<!--
+    One-click backups. The database file is the real backup (restore = drop
+    it back in place); the CSV zip is the same data in a form a person can
+    open in a spreadsheet. Download one after every pantry day and keep it
+    somewhere that isn't the hosting account.
+-->
+<div class="section">
+    <h2>Data Backup</h2>
+    <p class="help-text">
+        Download a copy of the pantry's data. The <strong>database backup</strong>
+        is a complete snapshot — restoring it is as simple as replacing the
+        database file on the server. The <strong>CSV export</strong> holds the
+        same records as spreadsheets (PINs excluded).
+    </p>
+    <div class="form-actions">
+        <a href="{{ url_for('admin_backup_database') }}" class="btn btn-primary">
+            Download Database Backup
+        </a>
+        <a href="{{ url_for('admin_backup_csv') }}" class="btn btn-secondary">
+            Download CSV Export (.zip)
+        </a>
+    </div>
+</div>
 {% endblock %}

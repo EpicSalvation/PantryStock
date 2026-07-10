@@ -194,6 +194,15 @@ def init_db():
         except sqlite3.OperationalError:
             pass
 
+        # shelving_unit (free-text location like "A3" or "Freezer 2") records
+        # where an item physically lives so the Distribute page can be walked
+        # one shelf at a time. Nullable — most existing items won't have one
+        # until staff fill it in via the edit/receive forms.
+        try:
+            db.execute("ALTER TABLE items ADD COLUMN shelving_unit TEXT")
+        except sqlite3.OperationalError:
+            pass
+
         # Unique constraint on (barcode, source) — but only when barcode is
         # not null. SQLite treats each NULL as distinct, so this naturally
         # allows multiple no-barcode items without a partial index.
@@ -380,6 +389,9 @@ def _drop_items_source_check():
         if "earliest_expiration" in existing:
             columns.append("earliest_expiration")
             extra_defs += ",\n                earliest_expiration TEXT"
+        if "shelving_unit" in existing:
+            columns.append("shelving_unit")
+            extra_defs += ",\n                shelving_unit TEXT"
         column_list = ", ".join(columns)
 
         conn.isolation_level = None  # manual transaction control
@@ -712,38 +724,40 @@ def search_items_by_name(query):
 
 
 def create_item(name, barcode, quantity, weight_per_unit, source, category_id=None,
-                earliest_expiration=None):
+                earliest_expiration=None, shelving_unit=None):
     """
     Insert a new item. Returns the new item's ID.
 
-    barcode, weight_per_unit, category_id and earliest_expiration can be None.
-    If barcode is provided and a row with that (barcode, source) already
-    exists, SQLite's unique index will raise an IntegrityError — the caller
-    should catch that and redirect to the "add to existing" flow.
+    barcode, weight_per_unit, category_id, earliest_expiration and
+    shelving_unit can be None. If barcode is provided and a row with that
+    (barcode, source) already exists, SQLite's unique index will raise an
+    IntegrityError — the caller should catch that and redirect to the
+    "add to existing" flow.
     """
     with get_db() as db:
         cursor = db.execute(
             """INSERT INTO items (name, barcode, quantity, weight_per_unit, source,
-                                  category_id, earliest_expiration)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                                  category_id, earliest_expiration, shelving_unit)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
             (name, barcode or None, quantity, weight_per_unit, source,
-             category_id, earliest_expiration or None)
+             category_id, earliest_expiration or None, shelving_unit or None)
         )
         return cursor.lastrowid
 
 
 def update_item(item_id, name, barcode, quantity, weight_per_unit, source,
-                category_id=None, earliest_expiration=None):
+                category_id=None, earliest_expiration=None, shelving_unit=None):
     """Update all fields on an existing item."""
     with get_db() as db:
         db.execute(
             """UPDATE items
                SET name = ?, barcode = ?, quantity = ?, weight_per_unit = ?,
                    source = ?, category_id = ?, earliest_expiration = ?,
-                   updated_at = datetime('now')
+                   shelving_unit = ?, updated_at = datetime('now')
                WHERE id = ?""",
             (name, barcode or None, quantity, weight_per_unit, source,
-             category_id, earliest_expiration or None, item_id)
+             category_id, earliest_expiration or None, shelving_unit or None,
+             item_id)
         )
 
 
@@ -890,6 +904,7 @@ def get_item_groups():
           "name": <display name>,
           "barcode": <barcode or None>,
           "category_name": <category or None>,
+          "shelving_unit": <where it's stored, or None>,
           "total_quantity": <sum across sources>,
           "sources": {"Second Harvest": qty, "Purchased": qty, ...},
         }
@@ -913,12 +928,17 @@ def get_item_groups():
                 "name": row["name"],
                 "barcode": row["barcode"],
                 "category_name": row["category_name"],
+                "shelving_unit": row["shelving_unit"],
                 "total_quantity": 0,
                 "sources": {},
             }
             groups[key] = g
             rep_priority[key] = row_priority
         g["total_quantity"] += row["quantity"]
+        # A product's source rows sit mixed on one shelf, so any non-empty
+        # shelving_unit in the group identifies where the whole product lives.
+        if not g["shelving_unit"] and row["shelving_unit"]:
+            g["shelving_unit"] = row["shelving_unit"]
         # Sum in case name-matching ever yields two rows of the same source.
         g["sources"][row["source"]] = g["sources"].get(row["source"], 0) + row["quantity"]
         # Prefer the highest-priority source's row as the representative so

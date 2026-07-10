@@ -438,16 +438,40 @@ def _lookup_product_name(barcode):
 # Receiving stock
 # ---------------------------------------------------------------------------
 
+def _apply_receipt(item_id, quantity, received_date, expiration):
+    """
+    Add received stock to one item and log the receipt. Shared by the barcode
+    "add to existing" form, the restock grid's per-row AJAX save, and the
+    no-JS bulk submit. Returns a result dict:
+
+        {"ok": True, "name": str, "on_hand": int, "added": int}
+
+    or {"ok": False, "error": str} when the item can't be found.
+    """
+    item = database.get_item_by_id(item_id)
+    if not item:
+        return {"ok": False, "error": "Item not found."}
+    new_qty = database.adjust_item_quantity(item_id, quantity)
+    database.record_receipt(item_id, quantity, received_date)
+    # New stock may expire sooner than what's already on the shelf.
+    database.update_item_expiration_if_earlier(item_id, expiration)
+    return {"ok": True, "name": item["name"], "on_hand": new_qty,
+            "added": quantity}
+
+
 @app.route("/receive", methods=["GET", "POST"])
 @login_required
 def receive():
     """
-    Receive stock page. Two paths:
+    Receive stock page. Three paths:
     1. Scan a barcode → arrives here via query param ?barcode=XXX
        - If item(s) exist, show form to add quantity to one of them
        - If new barcode, show form to create a new item (name pre-filled
          from Open Food Facts if available)
-    2. Manual entry → direct form for items with no barcode
+    2. Restock grid → a spreadsheet of every existing item with an
+       "add quantity" box per row for quickly logging a delivery of routine
+       items. Rows save individually via AJAX (bulk-save fallback without JS).
+    3. New item form → create an item that isn't in inventory yet.
     """
     barcode = request.args.get("barcode")
     product_name = request.args.get("product_name")
@@ -468,13 +492,41 @@ def receive():
             # Adding quantity to an existing item.
             item_id = int(request.form["item_id"])
             quantity = int(request.form["quantity"])
-            new_qty = database.adjust_item_quantity(item_id, quantity)
-            database.record_receipt(item_id, quantity, received_date)
-            # New stock may expire sooner than what's already on the shelf.
-            database.update_item_expiration_if_earlier(item_id, expiration)
-            item = database.get_item_by_id(item_id)
-            flash(f"Added {quantity} to '{item['name']}'. New quantity: {new_qty}.", "success")
+            result = _apply_receipt(item_id, quantity, received_date, expiration)
+            flash(
+                f"Added {quantity} to '{result['name']}'. "
+                f"New quantity: {result['on_hand']}.",
+                "success"
+            )
             return redirect(url_for("index"))
+
+        elif action == "restock_bulk":
+            # No-JS fallback for the restock grid: every add_<item_id> box with
+            # a positive quantity is applied. Per-row expiration (exp_<item_id>)
+            # is optional and only tightens the item's earliest date.
+            count = 0
+            for key, value in request.form.items():
+                if not key.startswith("add_"):
+                    continue
+                value = value.strip()
+                if value == "":
+                    continue
+                try:
+                    item_id = int(key[len("add_"):])
+                    quantity = int(value)
+                except ValueError:
+                    continue
+                if quantity <= 0:
+                    continue
+                row_exp = _parse_date(request.form.get(f"exp_{item_id}"), None)
+                _apply_receipt(item_id, quantity, received_date, row_exp)
+                count += 1
+            flash(
+                f"Logged received stock for {count} "
+                f"item{'' if count == 1 else 's'}.",
+                "success"
+            )
+            return redirect(url_for("receive"))
 
         elif action == "create_new":
             # Creating a brand-new item (from barcode scan or manual entry).
@@ -483,6 +535,7 @@ def receive():
             quantity = int(request.form["quantity"])
             source = request.form["source"]
             category_id = _parse_category_id(request.form.get("category_id"))
+            shelving_unit = request.form.get("shelving_unit", "").strip() or None
 
             if source not in database.get_source_names():
                 flash("Unknown source. Pick one from the list.", "danger")
@@ -495,7 +548,7 @@ def receive():
             try:
                 item_id = database.create_item(
                     name, item_barcode, quantity, weight, source, category_id,
-                    earliest_expiration=expiration
+                    earliest_expiration=expiration, shelving_unit=shelving_unit
                 )
                 if quantity > 0:
                     database.record_receipt(item_id, quantity, received_date)
@@ -514,15 +567,54 @@ def receive():
                     return redirect(url_for("receive", barcode=item_barcode))
                 raise
 
+    # Restock grid data — one row per existing item (each source separately,
+    # since a receipt is logged against a specific source). Sortable by name
+    # or by shelving unit so a delivery can be logged as it's put away.
+    items = database.get_all_items()
+    sort = request.args.get("sort", "name")
+    if sort == "unit":
+        items = sorted(items, key=lambda i: (
+            not (i["shelving_unit"] or "").strip(),
+            (i["shelving_unit"] or "").lower(),
+            i["name"].lower(),
+            i["source"],
+        ))
+
     return render_template(
         "receive.html",
         barcode=barcode,
         product_name=product_name,
         existing_items=existing_items,
+        items=items,
+        sort=sort,
         categories=database.get_all_categories(),
         sources=database.get_active_sources(),
         today=datetime.now().strftime("%Y-%m-%d"),
     )
+
+
+@app.route("/receive/restock", methods=["POST"])
+@login_required
+def receive_restock():
+    """
+    AJAX endpoint for a single restock-grid row. Adds received quantity to one
+    item and returns JSON so the page can update the row's on-hand and show a
+    saved-checkmark without a reload.
+    """
+    today = datetime.now().strftime("%Y-%m-%d")
+    received_date = _parse_date(request.form.get("received_date"), today)
+    expiration = _parse_date(request.form.get("earliest_expiration"), None)
+
+    try:
+        item_id = int(request.form["item_id"])
+        quantity = int(request.form["quantity"])
+    except (KeyError, ValueError):
+        return jsonify({"ok": False, "error": "Invalid input."}), 400
+    if quantity <= 0:
+        return jsonify({"ok": False, "error": "Quantity must be above zero."}), 400
+
+    result = _apply_receipt(item_id, quantity, received_date, expiration)
+    return jsonify(result), (200 if result["ok"] else 400)
 
 
 # ---------------------------------------------------------------------------
@@ -547,13 +639,15 @@ def edit_item(item_id):
         weight_str = request.form.get("weight_per_unit", "").strip()
         weight = float(weight_str) if weight_str else None
         expiration = _parse_date(request.form.get("earliest_expiration"), None)
+        shelving_unit = request.form.get("shelving_unit", "").strip() or None
 
         if source not in database.get_source_names():
             flash("Unknown source. Pick one from the list.", "danger")
             return redirect(url_for("edit_item", item_id=item_id))
 
         database.update_item(item_id, name, barcode, quantity, weight, source,
-                             category_id, earliest_expiration=expiration)
+                             category_id, earliest_expiration=expiration,
+                             shelving_unit=shelving_unit)
         flash(f"Updated '{name}'.", "success")
         return redirect(url_for("index"))
 
@@ -628,15 +722,72 @@ def delete_item(item_id):
 # Distributing stock (pantry day)
 # ---------------------------------------------------------------------------
 
+def _record_count(day_date, rep_id, new_count, priority_source, total_weight):
+    """
+    Apply one post-pantry count for a product group and return a result dict.
+
+    Shared by the spreadsheet's per-row AJAX save and the no-JS bulk submit.
+    The count is entered for a whole product (all sources combined); the
+    representative row id (rep_id) identifies the group. Returns:
+
+        {"ok": True, "changed": bool, "name": str, "on_hand": int,
+         "quantity_out": int, "prev": int, "sources": {src: qty, ...}}
+
+    or {"ok": False, "error": str} when the item can't be found. `changed`
+    is False when the count already matches on-hand and there's no weight to
+    log, so nothing is written.
+    """
+    pantry_day = database.get_or_create_pantry_day(day_date)
+    item = database.get_item_by_id(rep_id)
+    if not item:
+        return {"ok": False, "error": "Item not found."}
+
+    # The posted id is a group representative; matching on rep_id gives the
+    # product's combined on-hand across its sources.
+    group = next(
+        (g for g in database.get_item_groups() if g["rep_id"] == rep_id),
+        None
+    )
+    combined_qty = group["total_quantity"] if group else item["quantity"]
+    if new_count == combined_qty and total_weight is None:
+        return {
+            "ok": True, "changed": False, "name": item["name"],
+            "on_hand": combined_qty, "quantity_out": 0, "prev": combined_qty,
+            "sources": dict(group["sources"]) if group else {},
+        }
+
+    quantity_out, new_qty, prev_qty = database.record_distribution_by_count(
+        pantry_day["id"], rep_id, new_count, priority_source, total_weight
+    )
+    after = next(
+        (g for g in database.get_item_groups() if g["rep_id"] == rep_id),
+        None
+    )
+    return {
+        "ok": True, "changed": True, "name": item["name"],
+        "on_hand": new_qty, "quantity_out": quantity_out, "prev": prev_qty,
+        "sources": dict(after["sources"]) if after else {},
+    }
+
+
+def _resolve_priority(raw, default):
+    """Validate a posted priority-source name against the sources table."""
+    if raw in database.get_source_names():
+        return raw
+    return default
+
+
 @app.route("/distribute", methods=["GET", "POST"])
 @login_required
 def distribute():
     """
     Pantry day distribution page. Staff enter the *remaining* on-hand count
-    of each item after the pantry day (the post-pantry physical inventory).
-    The page computes how much was distributed (previous on-hand - new count)
-    and sets on-hand to the counted value. This reconciles the inventory and
-    records the distribution in one step.
+    of each item after the pantry day (the post-pantry physical inventory) in
+    a spreadsheet-style grid — one row per product, sortable by shelving unit
+    so a volunteer can walk the shelves and update one unit at a time. The
+    page computes how much was distributed (previous on-hand - new count) and
+    sets on-hand to the counted value, reconciling inventory and recording the
+    distribution in one step.
 
     The page defaults to today's date but allows selecting a different date
     (e.g., entering yesterday's numbers the next morning).
@@ -648,7 +799,6 @@ def distribute():
     # (Second Harvest out of the box). Sources are app-defined now, so both
     # the default and the selector options come from the sources table.
     active_sources = database.get_active_sources()
-    source_names = database.get_source_names()
     default_priority = active_sources[0]["name"] if active_sources else "Second Harvest"
 
     if request.method == "POST":
@@ -668,75 +818,102 @@ def distribute():
             flash(f"Saved day details for {day_date}.", "success")
             return redirect(url_for("distribute", date=day_date))
 
-        # item_id is a *representative* row of the product group; the count is
-        # entered for the whole product (both sources combined).
-        item_id = int(request.form["item_id"])
-        new_count = int(request.form["new_count"])
-        priority_source = request.form.get("priority_source", default_priority)
-        if priority_source not in source_names:
-            priority_source = default_priority
-        weight_str = request.form.get("total_weight", "").strip()
-        total_weight = float(weight_str) if weight_str else None
-
-        item = database.get_item_by_id(item_id)
-        if not item:
-            flash("Item not found.", "danger")
-            return redirect(url_for("distribute", date=day_date))
-        item_name = item["name"]
-
-        # Combined on-hand across the product's sources. Nothing changed and no
-        # weight to log — skip the write so we don't create empty records. The
-        # posted item_id is a group representative, so matching on rep_id gives
-        # us the product's combined total.
-        group = next(
-            (g for g in database.get_item_groups() if g["rep_id"] == item_id),
-            None
+        # Bulk count save — the no-JS fallback for the spreadsheet. Each product
+        # row posts count_<rep_id> (and optional weight_<rep_id>); blanks are
+        # skipped. When JavaScript is on, rows save individually via AJAX and
+        # their inputs are cleared, so this handler simply sees them blank.
+        priority_source = _resolve_priority(
+            request.form.get("priority_source"), default_priority
         )
-        combined_qty = group["total_quantity"] if group else item["quantity"]
-        if new_count == combined_qty and total_weight is None:
-            flash(
-                f"No change for '{item_name}' — the count ({new_count}) "
-                "matches on-hand.",
-                "info"
+        saved = 0
+        for key, value in request.form.items():
+            if not key.startswith("count_"):
+                continue
+            value = value.strip()
+            if value == "":
+                continue
+            try:
+                rep_id = int(key[len("count_"):])
+                new_count = int(value)
+            except ValueError:
+                continue
+            weight_str = request.form.get(f"weight_{rep_id}", "").strip()
+            try:
+                total_weight = float(weight_str) if weight_str else None
+            except ValueError:
+                total_weight = None
+            result = _record_count(
+                day_date, rep_id, new_count, priority_source, total_weight
             )
-            return redirect(url_for("distribute", date=day_date))
-
-        quantity_out, new_qty, prev_qty = database.record_distribution_by_count(
-            pantry_day["id"], item_id, new_count, priority_source, total_weight
+            if result.get("ok") and result.get("changed"):
+                saved += 1
+        flash(
+            f"Saved {saved} count{'' if saved == 1 else 's'} for {day_date}.",
+            "success"
         )
-
-        if quantity_out < 0:
-            # New count exceeds the previous combined on-hand. Recorded as a
-            # negative distribution (correcting an earlier count, or unentered
-            # stock) and added back onto the priority source.
-            flash(
-                f"Count for '{item_name}' ({new_count}) is higher than the "
-                f"previous on-hand ({prev_qty}). Adjusted by {-quantity_out}; "
-                f"on-hand is now {new_qty}. If you received stock, use Receive "
-                "instead.",
-                "warning"
-            )
-        else:
-            flash(
-                f"Recorded {quantity_out} distributed of '{item_name}' "
-                f"({priority_source} first). On-hand is now {new_qty}.",
-                "success"
-            )
         return redirect(url_for("distribute", date=day_date))
 
     groups = database.get_item_groups()
+    # Default sort is by shelving unit so the grid follows the physical layout;
+    # items with no unit assigned sort to the bottom. "name" restores the
+    # alphabetical order.
+    sort = request.args.get("sort", "unit")
+    if sort == "name":
+        groups.sort(key=lambda g: g["name"].lower())
+    else:
+        groups.sort(key=lambda g: (
+            not (g["shelving_unit"] or "").strip(),
+            (g["shelving_unit"] or "").lower(),
+            g["name"].lower(),
+        ))
+
     pantry_day = database.get_or_create_pantry_day(selected_date)
     distributions = database.get_distributions_for_day(pantry_day["id"])
 
     return render_template(
         "distribute.html",
         groups=groups,
+        sort=sort,
         selected_date=selected_date,
         pantry_day=pantry_day,
         distributions=distributions,
         sources=active_sources,
         default_priority=default_priority,
     )
+
+
+@app.route("/distribute/record", methods=["POST"])
+@login_required
+def distribute_record():
+    """
+    AJAX endpoint for a single spreadsheet row. Records one product's
+    post-pantry count and returns JSON so the page can update the row's
+    on-hand, source split, and saved-checkmark without a reload.
+    """
+    today = datetime.now().strftime("%Y-%m-%d")
+    day_date = _parse_date(request.form.get("day_date"), today)
+    active_sources = database.get_active_sources()
+    default_priority = active_sources[0]["name"] if active_sources else "Second Harvest"
+
+    try:
+        rep_id = int(request.form["item_id"])
+        new_count = int(request.form["new_count"])
+    except (KeyError, ValueError):
+        return jsonify({"ok": False, "error": "Invalid input."}), 400
+
+    priority_source = _resolve_priority(
+        request.form.get("priority_source"), default_priority
+    )
+    weight_str = request.form.get("total_weight", "").strip()
+    try:
+        total_weight = float(weight_str) if weight_str else None
+    except ValueError:
+        total_weight = None
+
+    result = _record_count(
+        day_date, rep_id, new_count, priority_source, total_weight
+    )
+    return jsonify(result), (200 if result["ok"] else 400)
 
 
 # ---------------------------------------------------------------------------

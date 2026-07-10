@@ -796,6 +796,111 @@ a.dash-tile:hover {
     font-variant-numeric: tabular-nums;
 }
 
+/* --- Distribute count grid ---
+ * Spreadsheet-style entry: one row per product, an inline box to type the
+ * remaining count, and a status cell that shows a green check once saved.
+ */
+
+.priority-picker {
+    max-width: 260px;
+}
+
+.count-grid td.num,
+.count-grid th.num {
+    text-align: right;
+    white-space: nowrap;
+}
+
+.count-grid .on-hand {
+    font-weight: 600;
+    color: #111827;
+    font-variant-numeric: tabular-nums;
+}
+
+.count-grid .unit-cell {
+    white-space: nowrap;
+    font-weight: 600;
+    color: #374151;
+}
+
+/* Keep every grid cell vertically centred. The badges wrap inline rather
+ * than in a flex container, because a flex <td> stops acting like a
+ * table-cell and floats its content to the top of the row. */
+.count-grid td {
+    vertical-align: middle;
+}
+
+.count-grid .src-cell .badge {
+    margin: 0.1rem 0.25rem 0.1rem 0;
+}
+
+/* Compact numeric inputs so a row stays on one line on a phone. */
+.grid-input {
+    width: 5.5rem;
+    padding: 0.4rem 0.5rem;
+    border: 1px solid #d1d5db;
+    border-radius: 6px;
+    font-size: 1rem;
+    min-height: 40px;
+    text-align: right;
+    background: white;
+}
+
+.grid-input:focus {
+    outline: none;
+    border-color: #2563eb;
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15);
+}
+
+.count-grid .weight-input {
+    width: 4.5rem;
+}
+
+/* Per-row date input (restock grid expiration). Wider than a number box so
+ * the native date picker text fits. */
+.grid-date {
+    padding: 0.4rem 0.5rem;
+    border: 1px solid #d1d5db;
+    border-radius: 6px;
+    font-size: 0.9rem;
+    min-height: 40px;
+    background: white;
+}
+
+.grid-date:focus {
+    outline: none;
+    border-color: #2563eb;
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15);
+}
+
+.count-grid .status-col {
+    width: 4.5rem;
+}
+
+.status-cell {
+    white-space: nowrap;
+    font-size: 0.85rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.status-ok {
+    color: #166534;
+}
+
+.status-error {
+    color: #b91c1c;
+}
+
+.status-pending {
+    color: #6b7280;
+}
+
+.status-nochange {
+    color: #9ca3af;
+    font-weight: 500;
+}
+
 /* --- Print styles ---
  * Used by the printable day summary (and anything else worth printing):
  * strip the app chrome so only the report lands on paper.

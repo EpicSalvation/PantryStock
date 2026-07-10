@@ -70,14 +70,114 @@
 </div>
 {% endif %}
 
+{% if not barcode %}
+<!--
+    Restock grid. A spreadsheet of every existing item with a box to add
+    received quantity — the fast path for logging a delivery of routine items
+    already in inventory. Set the received date once at the top; each row saves
+    as you leave its quantity box (a green check confirms), and its on-hand
+    updates. Sortable by shelving unit so a delivery can be logged while it's
+    put away, one unit at a time.
+-->
+<div class="section">
+    <div class="page-header">
+        <h2>Restock Existing Items</h2>
+        <div class="header-actions">
+            <span class="help-text">Sort by:</span>
+            <a href="{{ url_for('receive', sort='name') }}"
+               class="btn btn-sm {{ 'btn-primary' if sort != 'unit' else 'btn-secondary' }}">Name</a>
+            <a href="{{ url_for('receive', sort='unit') }}"
+               class="btn btn-sm {{ 'btn-primary' if sort == 'unit' else 'btn-secondary' }}">Shelving unit</a>
+        </div>
+    </div>
+
+    {% if items %}
+    <form method="POST" id="restock-form">
+        <input type="hidden" name="action" value="restock_bulk">
+
+        <div class="form-row">
+            <div class="form-group priority-picker">
+                <label for="received_date">Received date:</label>
+                <!--
+                    Applies to every row saved from this grid. Backdate it to
+                    land a delivery in the right reporting period.
+                -->
+                <input type="date" id="received_date" name="received_date"
+                       value="{{ today }}">
+            </div>
+            <div class="form-group">
+                <label for="restock-filter">Filter products:</label>
+                <input type="text" id="restock-filter"
+                       placeholder="Type to filter by name, source, or shelving unit..."
+                       oninput="filterRestock(this.value)">
+            </div>
+        </div>
+
+        <div class="table-responsive">
+            <table class="data-table count-grid">
+                <thead>
+                    <tr>
+                        <th>Shelving unit</th>
+                        <th>Item</th>
+                        <th>Source</th>
+                        <th class="num">On hand</th>
+                        <th class="num">Add qty</th>
+                        <th>Expiration (opt)</th>
+                        <th class="status-col"></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for item in items %}
+                    <tr data-id="{{ item.id }}"
+                        data-name="{{ item.name|lower }}"
+                        data-source="{{ item.source|lower }}"
+                        data-unit="{{ (item.shelving_unit or '')|lower }}">
+                        <td class="unit-cell">{{ item.shelving_unit or '—' }}</td>
+                        <td>{{ item.name }}</td>
+                        <td>
+                            <span class="badge badge-{{ source_badge(item.source) }}">{{ item.source }}</span>
+                        </td>
+                        <td class="num on-hand">{{ item.quantity }}</td>
+                        <td class="num">
+                            <input type="number" name="add_{{ item.id }}"
+                                   class="grid-input add-input" min="1"
+                                   inputmode="numeric" placeholder="+">
+                        </td>
+                        <td>
+                            <input type="date" name="exp_{{ item.id }}"
+                                   class="grid-date exp-input">
+                        </td>
+                        <td class="status-cell"></td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <!--
+            Fallback for browsers without JavaScript: logs every filled-in
+            quantity at once. With JS on, rows save as you leave each box and
+            this button just confirms nothing is left unsaved.
+        -->
+        <div class="form-actions">
+            <button type="submit" class="btn btn-primary">Save all restocks</button>
+        </div>
+    </form>
+    {% else %}
+    <p class="empty-state">No items in inventory yet — add one below.</p>
+    {% endif %}
+</div>
+{% endif %}
+
 <!--
     New item creation form. Used for:
     - New barcodes (pre-filled with barcode and maybe product name from OFF)
     - Manual entry (no barcode — volunteer types everything)
+    - Adding an entirely new routine item not yet in inventory
 -->
 <div class="section">
     {% if not (barcode and existing_items) %}
-    <h2>{% if barcode %}New Barcode: {{ barcode }}{% else %}Add Item Manually{% endif %}</h2>
+    <h2>{% if barcode %}New Barcode: {{ barcode }}{% else %}Add a New Item{% endif %}</h2>
     {% endif %}
 
     <form method="POST">
@@ -133,8 +233,8 @@
         </div>
 
         <div class="form-group">
-            <label for="received_date">Received date:</label>
-            <input type="date" id="received_date" name="received_date"
+            <label for="received_date_new">Received date:</label>
+            <input type="date" id="received_date_new" name="received_date"
                    value="{{ today }}">
         </div>
 
@@ -163,6 +263,17 @@
             </select>
         </div>
 
+        <div class="form-group">
+            <label for="shelving_unit">Shelving unit (optional):</label>
+            <!--
+                Where this item is stored (e.g., "A3", "Freezer 2"). The
+                Distribute page sorts by this so counts can be entered one
+                shelf at a time.
+            -->
+            <input type="text" id="shelving_unit" name="shelving_unit"
+                   placeholder="e.g., A3 or Freezer 2">
+        </div>
+
         <button type="submit" class="btn btn-primary">Create Item</button>
     </form>
 </div>
@@ -176,4 +287,91 @@
     <a href="{{ url_for('scan') }}" class="btn btn-secondary">Back to Scanner</a>
     <a href="{{ url_for('index') }}" class="btn btn-secondary">View Inventory</a>
 </div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    // Client-side filter for the restock grid. Matches against name, source,
+    // and shelving unit stamped on each <tr> as data-* attributes.
+    var restockRows = Array.prototype.slice.call(
+        document.querySelectorAll('.count-grid tbody tr')
+    );
+
+    function filterRestock(query) {
+        var q = query.toLowerCase().trim();
+        restockRows.forEach(function(row) {
+            var hay = row.getAttribute('data-name') + ' ' +
+                      row.getAttribute('data-source') + ' ' +
+                      row.getAttribute('data-unit');
+            row.style.display = (!q || hay.indexOf(q) !== -1) ? '' : 'none';
+        });
+    }
+
+    var restockForm = document.getElementById('restock-form');
+    var receivedDateInput = document.getElementById('received_date');
+
+    // Save a single row via AJAX when the volunteer leaves the quantity box.
+    // On success the row's on-hand updates, a green check shows, and the
+    // quantity box clears — so the (no-JS) bulk submit can't double-count it.
+    function saveRestock(row) {
+        var addInput = row.querySelector('.add-input');
+        var expInput = row.querySelector('.exp-input');
+        var statusCell = row.querySelector('.status-cell');
+        var raw = addInput.value.trim();
+        if (raw === '') return;  // nothing entered
+        if (!(parseInt(raw, 10) > 0)) {
+            statusCell.textContent = '⚠ >0';
+            statusCell.className = 'status-cell status-error';
+            return;
+        }
+
+        var params = new URLSearchParams();
+        params.append('item_id', row.getAttribute('data-id'));
+        params.append('quantity', raw);
+        params.append('received_date', receivedDateInput.value);
+        if (expInput.value.trim() !== '') {
+            params.append('earliest_expiration', expInput.value.trim());
+        }
+
+        statusCell.textContent = '…';
+        statusCell.className = 'status-cell status-pending';
+
+        fetch("{{ url_for('receive_restock') }}", {
+            method: 'POST',
+            headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+            body: params.toString()
+        }).then(function(resp) {
+            return resp.json().then(function(data) {
+                return {ok: resp.ok, data: data};
+            });
+        }).then(function(res) {
+            if (!res.ok || !res.data.ok) {
+                statusCell.textContent = '⚠ ' + (res.data.error || 'Error');
+                statusCell.className = 'status-cell status-error';
+                return;
+            }
+            var data = res.data;
+            row.querySelector('.on-hand').textContent = data.on_hand;
+            addInput.value = '';
+            statusCell.textContent = '✓ +' + data.added;
+            statusCell.className = 'status-cell status-ok';
+        }).catch(function() {
+            statusCell.textContent = '⚠ Failed';
+            statusCell.className = 'status-cell status-error';
+        });
+    }
+
+    if (restockForm) {
+        restockRows.forEach(function(row) {
+            var addInput = row.querySelector('.add-input');
+            addInput.addEventListener('change', function() { saveRestock(row); });
+            addInput.addEventListener('keydown', function(e) {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    saveRestock(row);
+                }
+            });
+        });
+    }
+</script>
 {% endblock %}

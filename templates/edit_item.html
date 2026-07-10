@@ -69,6 +69,18 @@
             </select>
         </div>
 
+        <div class="form-group">
+            <label for="shelving_unit">Shelving unit:</label>
+            <!--
+                Where this item physically lives (e.g., "A3", "Freezer 2").
+                The Distribute page sorts by this so counts can be entered one
+                shelf at a time.
+            -->
+            <input type="text" id="shelving_unit" name="shelving_unit"
+                   value="{{ item.shelving_unit or '' }}"
+                   placeholder="e.g., A3 or Freezer 2">
+        </div>
+
         <div class="form-actions">
             <button type="submit" class="btn btn-primary">Save Changes</button>
             <a href="{{ url_for('index') }}" class="btn btn-secondary">Cancel</a>

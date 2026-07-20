@@ -146,7 +146,7 @@
 
         statusEl.innerHTML = '<p>Found barcode: <strong>' + barcode + '</strong>. Looking up...</p>';
 
-        fetch('/api/lookup/' + encodeURIComponent(barcode))
+        fetch('{{ url_for("api_lookup", barcode="__B__") }}'.replace('__B__', encodeURIComponent(barcode)))
             .then(function(response) { return response.json(); })
             .then(function(data) {
                 resultsEl.style.display = 'block';
@@ -163,12 +163,12 @@
                         html += ' <span class="badge badge-' + badge +
                                 '">' + escapeHtml(item.source) + '</span>';
                         html += '<div>Current qty: ' + item.quantity + '</div>';
-                        html += '<a href="/receive?barcode=' + encodeURIComponent(barcode) +
+                        html += '<a href="{{ url_for("receive") }}?barcode=' + encodeURIComponent(barcode) +
                                 '" class="btn btn-primary btn-sm">Add Stock</a>';
                         html += '</div>';
                     });
                     // Also offer creating a new item under the other source.
-                    html += '<p><a href="/receive?barcode=' + encodeURIComponent(barcode) +
+                    html += '<p><a href="{{ url_for("receive") }}?barcode=' + encodeURIComponent(barcode) +
                             '" class="btn btn-secondary btn-sm">Create New Item with this Barcode</a></p>';
                     resultsEl.innerHTML = html;
                 } else {
@@ -178,7 +178,7 @@
                     if (data.product_name) {
                         html += '<p>Possible product: <strong>' + escapeHtml(data.product_name) + '</strong></p>';
                     }
-                    var createUrl = '/receive?barcode=' + encodeURIComponent(barcode);
+                    var createUrl = '{{ url_for("receive") }}?barcode=' + encodeURIComponent(barcode);
                     if (data.product_name) {
                         createUrl += '&product_name=' + encodeURIComponent(data.product_name);
                     }

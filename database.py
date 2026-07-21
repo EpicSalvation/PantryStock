@@ -1119,6 +1119,47 @@ def get_received_summary(start_date, end_date):
         ).fetchall()
 
 
+def get_recent_receipts(limit=300):
+    """
+    Recent receiving events with their item's name/source, newest first.
+    Backs the receiving log, where a mis-entered received date can be fixed
+    after the fact (e.g. a delivery logged under today's date that actually
+    arrived last week).
+    """
+    with get_db() as db:
+        return db.execute(
+            """SELECT r.id, r.received_date, r.quantity, r.total_weight,
+                      r.created_at, i.name, i.source, i.barcode
+               FROM receipts r
+               JOIN items i ON r.item_id = i.id
+               ORDER BY r.received_date DESC, r.created_at DESC, r.id DESC
+               LIMIT ?""",
+            (limit,)
+        ).fetchall()
+
+
+def get_receipt_by_id(receipt_id):
+    """Return a single receipt row (with its item's name/source), or None."""
+    with get_db() as db:
+        return db.execute(
+            """SELECT r.id, r.received_date, r.quantity, r.total_weight,
+                      i.name, i.source
+               FROM receipts r
+               JOIN items i ON r.item_id = i.id
+               WHERE r.id = ?""",
+            (receipt_id,)
+        ).fetchone()
+
+
+def update_receipt_date(receipt_id, received_date):
+    """Correct the received_date on an already-logged receipt."""
+    with get_db() as db:
+        db.execute(
+            "UPDATE receipts SET received_date = ? WHERE id = ?",
+            (received_date, receipt_id)
+        )
+
+
 # ---------------------------------------------------------------------------
 # Adjustments (waste / corrections)
 # ---------------------------------------------------------------------------

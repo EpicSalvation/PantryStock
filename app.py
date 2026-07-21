@@ -438,6 +438,17 @@ def _lookup_product_name(barcode):
 # Receiving stock
 # ---------------------------------------------------------------------------
 
+def _after_receive_redirect():
+    """
+    Where to land after a receive/create action. "Save & scan another" posts
+    next=scan and bounces straight back to the scanner so a volunteer can keep
+    working through a delivery; otherwise we return to the inventory list.
+    """
+    if request.form.get("next") == "scan":
+        return url_for("scan")
+    return url_for("index")
+
+
 def _apply_receipt(item_id, quantity, received_date, expiration):
     """
     Add received stock to one item and log the receipt. Shared by the barcode
@@ -498,7 +509,7 @@ def receive():
                 f"New quantity: {result['on_hand']}.",
                 "success"
             )
-            return redirect(url_for("index"))
+            return redirect(_after_receive_redirect())
 
         elif action == "restock_bulk":
             # No-JS fallback for the restock grid: every add_<item_id> box with
@@ -553,7 +564,7 @@ def receive():
                 if quantity > 0:
                     database.record_receipt(item_id, quantity, received_date)
                 flash(f"Created '{name}' with quantity {quantity}.", "success")
-                return redirect(url_for("index"))
+                return redirect(_after_receive_redirect())
             except Exception as e:
                 # Most likely a unique constraint violation — the (barcode, source)
                 # combination already exists. This can happen if two volunteers
@@ -615,6 +626,45 @@ def receive_restock():
 
     result = _apply_receipt(item_id, quantity, received_date, expiration)
     return jsonify(result), (200 if result["ok"] else 400)
+
+
+@app.route("/receipts", methods=["GET"])
+@login_required
+def receiving_log():
+    """
+    The receiving log — recent receipts, newest first, each with an inline
+    date editor. This is the fix-it page for when a delivery was logged under
+    the wrong received date (entered a day late, wrong month, etc.), which
+    otherwise throws off the received-stock numbers on the reports.
+    """
+    receipts = database.get_recent_receipts()
+    return render_template(
+        "receiving_log.html",
+        receipts=receipts,
+        today=datetime.now().strftime("%Y-%m-%d"),
+    )
+
+
+@app.route("/receipts/<int:receipt_id>/date", methods=["POST"])
+@login_required
+def edit_receipt_date(receipt_id):
+    """Correct the received date on a single logged receipt."""
+    receipt = database.get_receipt_by_id(receipt_id)
+    if not receipt:
+        flash("Receipt not found.", "danger")
+        return redirect(url_for("receiving_log"))
+
+    new_date = _parse_date(request.form.get("received_date"), None)
+    if not new_date:
+        flash("Enter a valid date.", "warning")
+        return redirect(url_for("receiving_log"))
+
+    database.update_receipt_date(receipt_id, new_date)
+    flash(
+        f"Updated received date for '{receipt['name']}' to {new_date}.",
+        "success"
+    )
+    return redirect(url_for("receiving_log"))
 
 
 # ---------------------------------------------------------------------------

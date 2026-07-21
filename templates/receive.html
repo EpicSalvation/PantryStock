@@ -54,7 +54,12 @@
                     <input type="date" id="expiration-{{ item.id }}"
                            name="earliest_expiration">
                 </div>
-                <button type="submit" class="btn btn-primary">Add Stock</button>
+                <div class="form-group form-actions-inline">
+                    <button type="submit" name="next" value="index"
+                            class="btn btn-primary">Add Stock</button>
+                    <button type="submit" name="next" value="scan"
+                            class="btn btn-secondary">Add &amp; Scan Another</button>
+                </div>
             </div>
         </form>
     </div>
@@ -274,7 +279,18 @@
                    placeholder="e.g., A3 or Freezer 2">
         </div>
 
-        <button type="submit" class="btn btn-primary">Create Item</button>
+        <!--
+            Two save paths: "Create Item" returns to the inventory list;
+            "Save & Scan Another" (next=scan) drops straight back on the
+            scanner so a volunteer can keep working down a delivery without
+            tapping back through the menu each time.
+        -->
+        <div class="form-actions">
+            <button type="submit" name="next" value="index"
+                    class="btn btn-primary">Create Item</button>
+            <button type="submit" name="next" value="scan"
+                    class="btn btn-secondary">Save &amp; Scan Another</button>
+        </div>
     </form>
 </div>
 
@@ -286,6 +302,7 @@
 <div class="section">
     <a href="{{ url_for('scan') }}" class="btn btn-secondary">Back to Scanner</a>
     <a href="{{ url_for('index') }}" class="btn btn-secondary">View Inventory</a>
+    <a href="{{ url_for('receiving_log') }}" class="btn btn-secondary">Receiving Log</a>
 </div>
 {% endblock %}
 

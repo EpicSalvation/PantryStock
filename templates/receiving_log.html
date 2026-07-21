@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% block title %}Receiving Log — Pantry Tracker{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <h1>Receiving Log</h1>
+    <div class="header-actions">
+        <a href="{{ url_for('receive') }}" class="btn btn-sm btn-secondary">Receive Stock</a>
+    </div>
+</div>
+
+<!--
+    Every receiving event, newest first. The received date is editable inline
+    so a delivery logged under the wrong date (entered late, wrong month) can
+    be corrected without deleting and re-entering it. Fixing the date here is
+    what keeps the received-stock totals on the reports landing in the right
+    reporting period.
+-->
+<div class="section">
+    <div class="search-bar">
+        <input type="text" id="receipt-search"
+               placeholder="Search by item or source..."
+               oninput="filterReceipts(this.value)">
+    </div>
+
+    {% if receipts %}
+    <div class="table-responsive">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Received date</th>
+                    <th>Item</th>
+                    <th>Source</th>
+                    <th class="num">Qty</th>
+                    <th class="num">Weight (oz)</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for r in receipts %}
+                <tr data-name="{{ r.name|lower }}" data-source="{{ r.source|lower }}">
+                    <td>
+                        <form method="POST"
+                              action="{{ url_for('edit_receipt_date', receipt_id=r.id) }}"
+                              class="receipt-date-form">
+                            <input type="date" name="received_date"
+                                   value="{{ r.received_date }}"
+                                   class="grid-date" required>
+                            <button type="submit" class="btn btn-sm btn-secondary">Save</button>
+                        </form>
+                    </td>
+                    <td>{{ r.name }}</td>
+                    <td>
+                        <span class="badge badge-{{ source_badge(r.source) }}">{{ r.source }}</span>
+                    </td>
+                    <td class="num">{{ r.quantity }}</td>
+                    <td class="num">{{ '%.1f'|format(r.total_weight) if r.total_weight else '—' }}</td>
+                    <td class="help-text">{{ r.created_at }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    <p class="help-text">Showing the most recent {{ receipts|length }} receiving entries.</p>
+    {% else %}
+    <p class="empty-state">No receiving events logged yet.</p>
+    {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    // Client-side filter over the receiving log rows — matches item name and
+    // source stamped on each <tr>, so finding the entry to fix is instant.
+    var receiptRows = Array.prototype.slice.call(
+        document.querySelectorAll('.data-table tbody tr')
+    );
+
+    function filterReceipts(query) {
+        var q = query.toLowerCase().trim();
+        receiptRows.forEach(function(row) {
+            var hay = row.getAttribute('data-name') + ' ' +
+                      row.getAttribute('data-source');
+            row.style.display = (!q || hay.indexOf(q) !== -1) ? '' : 'none';
+        });
+    }
+</script>
+{% endblock %}

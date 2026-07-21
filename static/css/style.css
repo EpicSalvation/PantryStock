@@ -465,6 +465,98 @@ a:hover {
     min-height: 44px;
 }
 
+/* --- Inventory list controls (search + sort + filter) --- */
+
+.list-controls {
+    margin-bottom: 1rem;
+}
+
+.list-controls .search-bar {
+    margin-bottom: 0.75rem;
+}
+
+.list-controls .form-group {
+    margin-bottom: 0;
+}
+
+.list-controls .help-text {
+    margin-top: 0.5rem;
+}
+
+.item-rack {
+    color: #4b5563;
+}
+
+/* --- Receiving-log inline date editor --- */
+
+.receipt-date-form {
+    display: flex;
+    gap: 0.4rem;
+    align-items: center;
+    flex-wrap: nowrap;
+}
+
+.receipt-date-form .grid-date {
+    min-width: 9.5rem;
+}
+
+/* Stack the receive-form save buttons on very narrow screens so both the
+   plain save and the "scan another" button stay tappable. */
+.form-actions {
+    flex-wrap: wrap;
+}
+
+.form-actions-inline {
+    display: flex;
+    gap: 0.5rem;
+    align-items: flex-end;
+    flex-wrap: wrap;
+}
+
+/* --- Camera controls (scanner page) --- */
+
+.camera-controls {
+    background: white;
+    padding: 0.75rem 1rem;
+    border-radius: 8px;
+    margin-bottom: 1rem;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+}
+
+.camera-control {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    margin-bottom: 0.75rem;
+}
+
+.camera-control:last-child {
+    margin-bottom: 0;
+}
+
+.camera-control > label {
+    font-weight: 600;
+    font-size: 0.9rem;
+}
+
+.camera-control input[type="range"] {
+    width: 100%;
+    min-height: 44px;
+}
+
+.camera-control .camera-toggle {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-weight: 600;
+    font-size: 0.9rem;
+}
+
+.camera-control .camera-toggle input[type="checkbox"] {
+    width: 20px;
+    height: 20px;
+}
+
 /* --- Data tables ---
  * Used for distributions and reports. Wrapped in .table-responsive so
  * they scroll horizontally on narrow screens instead of breaking layout.

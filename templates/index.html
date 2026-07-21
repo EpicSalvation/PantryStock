@@ -43,16 +43,49 @@
 </div>
 
 <!--
-    Search box for filtering the item list without a server round-trip.
-    On a phone with a long inventory list, scrolling to find an item is
-    tedious. This does client-side filtering so it's instant even on slow
-    connections.
+    Search, sort, and filter controls for the item list. All client-side so
+    they're instant on a phone even over a slow connection — the full list is
+    already on the page, so sorting and filtering just reorder/hide the cards
+    (see applyView() below). Sort covers rack and category (the two asked-for
+    keys) plus name/source/quantity/expiration; the filter surfaces items
+    missing a field (e.g. everything with no weight) so gaps are easy to find
+    and fill.
 -->
-<div class="search-bar">
-    <input type="text"
-           id="item-search"
-           placeholder="Search items..."
-           oninput="filterItems(this.value)">
+<div class="list-controls">
+    <div class="search-bar">
+        <input type="text"
+               id="item-search"
+               placeholder="Search name, source, category, rack, barcode..."
+               oninput="applyView()">
+    </div>
+    <div class="form-row">
+        <div class="form-group">
+            <label for="sort-select">Sort by</label>
+            <select id="sort-select" onchange="applyView()">
+                <option value="name">Name (A–Z)</option>
+                <option value="rack">Rack / shelving unit</option>
+                <option value="category">Category</option>
+                <option value="source">Source</option>
+                <option value="qty-desc">Quantity (high → low)</option>
+                <option value="qty-asc">Quantity (low → high)</option>
+                <option value="expiration">Expiration (soonest)</option>
+            </select>
+        </div>
+        <div class="form-group">
+            <label for="filter-select">Show</label>
+            <select id="filter-select" onchange="applyView()">
+                <option value="all">All items</option>
+                <option value="out">Out of stock (0 or less)</option>
+                <option value="low">Low stock (1–5)</option>
+                <option value="missing-weight">Missing weight</option>
+                <option value="missing-barcode">Missing barcode</option>
+                <option value="missing-category">Missing category</option>
+                <option value="missing-expiration">Missing expiration</option>
+                <option value="missing-rack">Missing rack</option>
+            </select>
+        </div>
+    </div>
+    <p class="help-text" id="result-count"></p>
 </div>
 
 {% if items %}
@@ -63,7 +96,15 @@
         (name, quantity, source) at a glance, with details on tap/click.
     -->
     {% for item in items %}
-    <div class="item-card" data-name="{{ item.name|lower }}">
+    <div class="item-card"
+         data-name="{{ item.name|lower }}"
+         data-source="{{ item.source|lower }}"
+         data-category="{{ (item.category_name or '')|lower }}"
+         data-rack="{{ (item.shelving_unit or '')|lower }}"
+         data-barcode="{{ item.barcode or '' }}"
+         data-qty="{{ item.quantity }}"
+         data-weight="{{ item.weight_per_unit if item.weight_per_unit is not none else '' }}"
+         data-expiration="{{ item.earliest_expiration or '' }}">
         <div class="item-header">
             <h3 class="item-name">{{ item.name }}</h3>
             <span class="badge badge-{{ source_badge(item.source) }}">
@@ -76,6 +117,9 @@
             </div>
             {% if item.category_name %}
             <div class="item-category">Category: {{ item.category_name }}</div>
+            {% endif %}
+            {% if item.shelving_unit %}
+            <div class="item-rack">Rack: {{ item.shelving_unit }}</div>
             {% endif %}
             {% if item.barcode %}
             <div class="item-barcode">Barcode: {{ item.barcode }}</div>
@@ -110,17 +154,105 @@
 
 {% block scripts %}
 <script>
-    // Client-side search filter. Hides item cards that don't match the
-    // search query. This is fast because it operates on the DOM directly
-    // — no network request needed. For a pantry with hundreds of items
-    // this is still instant.
-    function filterItems(query) {
-        var q = query.toLowerCase();
-        var cards = document.querySelectorAll('.item-card');
-        cards.forEach(function(card) {
-            var name = card.getAttribute('data-name');
-            card.style.display = name.includes(q) ? '' : 'none';
-        });
+    // Client-side sort + filter + search for the inventory list. Every item is
+    // already on the page (one card each, with its fields stamped as data-*
+    // attributes), so this reorders and hides cards directly — no network round
+    // trip. Fast even for a pantry with hundreds of items.
+    var itemList = document.querySelector('.item-list');
+    var allCards = itemList
+        ? Array.prototype.slice.call(itemList.querySelectorAll('.item-card'))
+        : [];
+
+    function cardText(card, attr) { return card.getAttribute(attr) || ''; }
+
+    function cardNum(card, attr) {
+        var v = card.getAttribute(attr);
+        if (v === null || v === '') return null;
+        var n = parseFloat(v);
+        return isNaN(n) ? null : n;
     }
+
+    function byName(a, b) {
+        var av = cardText(a, 'data-name'), bv = cardText(b, 'data-name');
+        return av < bv ? -1 : (av > bv ? 1 : 0);
+    }
+
+    // Compare on a text attribute, but always sink items missing that field
+    // (rack, category, expiration) to the bottom, then break ties by name.
+    function emptyLast(a, b, attr) {
+        var av = cardText(a, attr), bv = cardText(b, attr);
+        if (av === bv) return byName(a, b);
+        if (av === '') return 1;
+        if (bv === '') return -1;
+        return av < bv ? -1 : 1;
+    }
+
+    var comparators = {
+        'name': byName,
+        'rack': function(a, b) { return emptyLast(a, b, 'data-rack'); },
+        'category': function(a, b) { return emptyLast(a, b, 'data-category'); },
+        'source': function(a, b) {
+            var av = cardText(a, 'data-source'), bv = cardText(b, 'data-source');
+            return av === bv ? byName(a, b) : (av < bv ? -1 : 1);
+        },
+        'qty-desc': function(a, b) {
+            return ((cardNum(b, 'data-qty') || 0) - (cardNum(a, 'data-qty') || 0)) || byName(a, b);
+        },
+        'qty-asc': function(a, b) {
+            return ((cardNum(a, 'data-qty') || 0) - (cardNum(b, 'data-qty') || 0)) || byName(a, b);
+        },
+        // Dates are YYYY-MM-DD, so a plain string compare is chronological.
+        'expiration': function(a, b) { return emptyLast(a, b, 'data-expiration'); }
+    };
+
+    var filters = {
+        'all': function() { return true; },
+        'out': function(c) { var q = cardNum(c, 'data-qty'); return q !== null && q <= 0; },
+        'low': function(c) { var q = cardNum(c, 'data-qty'); return q !== null && q > 0 && q <= 5; },
+        'missing-weight': function(c) { return cardText(c, 'data-weight') === ''; },
+        'missing-barcode': function(c) { return cardText(c, 'data-barcode') === ''; },
+        'missing-category': function(c) { return cardText(c, 'data-category') === ''; },
+        'missing-expiration': function(c) { return cardText(c, 'data-expiration') === ''; },
+        'missing-rack': function(c) { return cardText(c, 'data-rack') === ''; }
+    };
+
+    function matchesSearch(card, q) {
+        if (!q) return true;
+        var hay = cardText(card, 'data-name') + ' ' +
+                  cardText(card, 'data-source') + ' ' +
+                  cardText(card, 'data-category') + ' ' +
+                  cardText(card, 'data-rack') + ' ' +
+                  cardText(card, 'data-barcode').toLowerCase();
+        return hay.indexOf(q) !== -1;
+    }
+
+    function applyView() {
+        if (!itemList) return;
+        var sortKey = document.getElementById('sort-select').value;
+        var filterKey = document.getElementById('filter-select').value;
+        var q = document.getElementById('item-search').value.toLowerCase().trim();
+
+        // Reorder: sort a copy, then re-append in order (appendChild moves nodes).
+        var cmp = comparators[sortKey] || byName;
+        allCards.slice().sort(cmp).forEach(function(card) {
+            itemList.appendChild(card);
+        });
+
+        // Filter + search: hide non-matching cards and tally what's shown.
+        var filterFn = filters[filterKey] || filters.all;
+        var shown = 0;
+        allCards.forEach(function(card) {
+            var visible = filterFn(card) && matchesSearch(card, q);
+            card.style.display = visible ? '' : 'none';
+            if (visible) shown++;
+        });
+
+        var count = document.getElementById('result-count');
+        if (count) {
+            count.textContent = 'Showing ' + shown + ' of ' + allCards.length + ' items';
+        }
+    }
+
+    applyView();
 </script>
 {% endblock %}

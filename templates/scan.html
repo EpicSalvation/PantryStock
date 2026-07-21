@@ -16,6 +16,16 @@
 </div>
 
 <!--
+    Camera controls, populated at runtime only with the knobs this specific
+    device/browser actually exposes (see setupCameraControls below). Android
+    barcode scanning often struggles to focus on something a few inches away;
+    these give the volunteer a way to force autofocus, zoom in, or (where the
+    hardware allows) pull focus manually for close/macro shots. Hidden until
+    at least one control is available so it never shows an empty box.
+-->
+<div id="camera-controls" class="camera-controls" style="display: none;"></div>
+
+<!--
     Status area shows what's happening: "scanning...", "found barcode XXX",
     "looking up in database...", etc. Volunteers need feedback because camera
     scanning can take a few seconds and silence feels broken.
@@ -96,7 +106,11 @@
             cameraConfig,
             onScanSuccess,
             onScanFailure
-        ).catch(function(err) {
+        ).then(function() {
+            // Camera is live — try to improve close-up focus and expose any
+            // hardware controls (zoom, manual focus) the device supports.
+            setupCameraControls();
+        }).catch(function(err) {
             // Camera access denied or not available. This usually means
             // the user denied the browser's permission prompt, or they're
             // on HTTP instead of HTTPS (browsers require HTTPS for camera
@@ -225,6 +239,164 @@
         var div = document.createElement('div');
         div.appendChild(document.createTextNode(text));
         return div.innerHTML;
+    }
+
+    /**
+     * Grab the live camera MediaStreamTrack from the video element that
+     * html5-qrcode inserts into #reader. We go through the DOM rather than a
+     * library method so this works across html5-qrcode versions. Returns the
+     * track or null if the stream isn't ready yet.
+     */
+    function getVideoTrack() {
+        var video = document.querySelector('#reader video');
+        if (video && video.srcObject && video.srcObject.getVideoTracks) {
+            var tracks = video.srcObject.getVideoTracks();
+            if (tracks && tracks.length) return tracks[0];
+        }
+        return null;
+    }
+
+    /**
+     * Improve focus and build any supported camera controls. Called once the
+     * camera is running. Everything here is best-effort and feature-detected:
+     * a device that doesn't support a given constraint simply won't get that
+     * control, and errors are swallowed so scanning is never blocked.
+     */
+    function setupCameraControls(attempt) {
+        attempt = attempt || 0;
+        var track = getVideoTrack();
+
+        // The track/stream can lag a moment behind start() resolving. Retry a
+        // few times before giving up (some controls just won't be available).
+        if (!track || typeof track.getCapabilities !== 'function') {
+            if (attempt < 5) {
+                setTimeout(function() { setupCameraControls(attempt + 1); }, 400);
+            }
+            return;
+        }
+
+        var caps = {};
+        try { caps = track.getCapabilities() || {}; } catch (e) { caps = {}; }
+
+        // 1. Force continuous autofocus when the device supports it. This alone
+        //    fixes the common Android case where the camera opens without
+        //    autofocusing and never locks onto a nearby barcode.
+        if (caps.focusMode && caps.focusMode.indexOf('continuous') !== -1) {
+            track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] })
+                 .catch(function() {});
+        }
+
+        var container = document.getElementById('camera-controls');
+        var hasControl = false;
+
+        // 2. Zoom slider — widely supported on Android and often the most
+        //    effective fix: zooming in reads a small/close barcode without
+        //    shoving the phone right against it (where autofocus struggles).
+        if (caps.zoom && typeof caps.zoom.min === 'number') {
+            hasControl = true;
+            container.appendChild(buildSlider({
+                label: 'Zoom',
+                min: caps.zoom.min,
+                max: caps.zoom.max,
+                step: caps.zoom.step || 0.1,
+                value: track.getSettings().zoom || caps.zoom.min,
+                onInput: function(val) {
+                    track.applyConstraints({ advanced: [{ zoom: val }] })
+                         .catch(function() {});
+                }
+            }));
+        }
+
+        // 3. Manual focus (macro) — only where the hardware exposes both a
+        //    manual focus mode and a focus distance. A checkbox flips between
+        //    continuous autofocus and a manual near↔far slider, so a volunteer
+        //    can pull focus onto a barcode a couple inches away.
+        if (caps.focusMode && caps.focusMode.indexOf('manual') !== -1 &&
+            caps.focusDistance && typeof caps.focusDistance.min === 'number') {
+            hasControl = true;
+            container.appendChild(buildManualFocus(track, caps.focusDistance));
+        }
+
+        if (hasControl) {
+            container.style.display = '';
+        }
+    }
+
+    /**
+     * Build a labelled range slider. `onInput` gets the numeric value on every
+     * change. Returns the wrapper element to append.
+     */
+    function buildSlider(opts) {
+        var wrap = document.createElement('div');
+        wrap.className = 'camera-control';
+
+        var label = document.createElement('label');
+        label.textContent = opts.label;
+
+        var input = document.createElement('input');
+        input.type = 'range';
+        input.min = opts.min;
+        input.max = opts.max;
+        input.step = opts.step;
+        input.value = opts.value;
+        input.addEventListener('input', function() {
+            opts.onInput(parseFloat(input.value));
+        });
+
+        wrap.appendChild(label);
+        wrap.appendChild(input);
+        return wrap;
+    }
+
+    /**
+     * Build the manual-focus control: a checkbox that switches the camera
+     * between continuous autofocus and manual focus, plus a near↔far slider
+     * that's only active while manual focus is on.
+     */
+    function buildManualFocus(track, focusRange) {
+        var wrap = document.createElement('div');
+        wrap.className = 'camera-control';
+
+        var toggleLabel = document.createElement('label');
+        toggleLabel.className = 'camera-toggle';
+        var checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        toggleLabel.appendChild(checkbox);
+        toggleLabel.appendChild(document.createTextNode(' Manual focus (macro)'));
+
+        var slider = document.createElement('input');
+        slider.type = 'range';
+        slider.min = focusRange.min;
+        slider.max = focusRange.max;
+        slider.step = focusRange.step || (focusRange.max - focusRange.min) / 100 || 0.01;
+        slider.value = focusRange.min;   // start at the closest focus distance
+        slider.disabled = true;
+
+        checkbox.addEventListener('change', function() {
+            if (checkbox.checked) {
+                slider.disabled = false;
+                track.applyConstraints({ advanced: [{
+                    focusMode: 'manual',
+                    focusDistance: parseFloat(slider.value)
+                }] }).catch(function() {});
+            } else {
+                slider.disabled = true;
+                track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] })
+                     .catch(function() {});
+            }
+        });
+
+        slider.addEventListener('input', function() {
+            if (!checkbox.checked) return;
+            track.applyConstraints({ advanced: [{
+                focusMode: 'manual',
+                focusDistance: parseFloat(slider.value)
+            }] }).catch(function() {});
+        });
+
+        wrap.appendChild(toggleLabel);
+        wrap.appendChild(slider);
+        return wrap;
     }
 
     // Start scanning as soon as the page loads.

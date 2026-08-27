@@ -903,7 +903,9 @@ def distribute():
         )
         return redirect(url_for("distribute", date=day_date))
 
-    groups = database.get_item_groups()
+    # Only products actually on the shelf are countable, so items that have
+    # drawn down to zero drop off the grid until they're received again.
+    groups = [g for g in database.get_item_groups() if g["total_quantity"] > 0]
     # Default sort is by shelving unit so the grid follows the physical layout;
     # items with no unit assigned sort to the bottom. "name" restores the
     # alphabetical order.

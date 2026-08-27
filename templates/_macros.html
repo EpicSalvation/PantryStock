@@ -1,0 +1,56 @@
+{#
+    Shared form widgets.
+
+    rack_select() renders the storage-location picker used everywhere an
+    item's shelving unit can be set (receive → new item, edit item). Racks
+    come from the admin-maintained list so locations stay consistent, with an
+    "Other" option that reveals a text box for a spot that isn't on the list
+    yet. The text box is visible by default and hidden by rack_select_script()
+    — that way the picker still works with JavaScript off, where the volunteer
+    simply selects "Other" and types.
+
+    Pass the item's current value so an existing location that has since been
+    retired from (or was never on) the rack list is preserved rather than
+    silently cleared on save.
+#}
+{% macro rack_select(racks, current='', label='Shelving unit:') %}
+{% set known = racks | map(attribute='name') | list %}
+<div class="form-group rack-picker">
+    <label for="shelving_unit">{{ label }}</label>
+    <select id="shelving_unit" name="shelving_unit">
+        <option value="">-- No location --</option>
+        {% for r in racks %}
+        <option value="{{ r.name }}" {% if current == r.name %}selected{% endif %}>{{ r.name }}</option>
+        {% endfor %}
+        {% if current and current not in known %}
+        <option value="{{ current }}" selected>{{ current }} (not on the rack list)</option>
+        {% endif %}
+        <option value="__other__">Other — type a location...</option>
+    </select>
+    <input type="text" id="shelving_unit_other" name="shelving_unit_other"
+           class="rack-other" placeholder="e.g., A3 or Freezer 2"
+           aria-label="Other storage location">
+    <p class="help-text">
+        Racks are managed on the Admin → Racks page. Pick "Other" to type a
+        location that isn't on the list.
+    </p>
+</div>
+{% endmacro %}
+
+{% macro rack_select_script() %}
+<script>
+    // Show the free-text location box only when "Other" is picked. Runs on
+    // load so a page rendered with a rack already selected starts tidy; with
+    // JS off the box just stays visible, which is still usable.
+    (function () {
+        var select = document.getElementById('shelving_unit');
+        var other = document.getElementById('shelving_unit_other');
+        if (!select || !other) return;
+        function sync() {
+            other.style.display = (select.value === '__other__') ? '' : 'none';
+        }
+        select.addEventListener('change', sync);
+        sync();
+    })();
+</script>
+{% endmacro %}

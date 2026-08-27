@@ -211,6 +211,11 @@ def _parse_optional_int(raw):
         return None
 
 
+# Sentinel posted by the rack dropdowns when the user wants to type a location
+# that isn't on the admin's list. Kept distinct from any plausible rack name.
+OTHER_RACK = "__other__"
+
+
 def _parse_category_id(raw):
     """
     Normalise a category_id coming from a form <select>. The blank option
@@ -224,6 +229,22 @@ def _parse_category_id(raw):
         return int(raw)
     except (TypeError, ValueError):
         return None
+
+
+def _resolve_shelving_unit(form):
+    """
+    Work out an item's storage location from the rack picker.
+
+    The item forms post a dropdown of admin-defined racks (shelving_unit)
+    plus a free-text box (shelving_unit_other) that's only used when the
+    dropdown is set to the "Other" sentinel. That keeps locations consistent
+    without blocking a one-off spot that isn't on the list yet. Blank in
+    either path means "no location recorded".
+    """
+    choice = (form.get("shelving_unit") or "").strip()
+    if choice == OTHER_RACK:
+        return (form.get("shelving_unit_other") or "").strip() or None
+    return choice or None
 
 
 def get_client_ip():
@@ -546,7 +567,7 @@ def receive():
             quantity = int(request.form["quantity"])
             source = request.form["source"]
             category_id = _parse_category_id(request.form.get("category_id"))
-            shelving_unit = request.form.get("shelving_unit", "").strip() or None
+            shelving_unit = _resolve_shelving_unit(request.form)
 
             if source not in database.get_source_names():
                 flash("Unknown source. Pick one from the list.", "danger")
@@ -600,6 +621,7 @@ def receive():
         sort=sort,
         categories=database.get_all_categories(),
         sources=database.get_active_sources(),
+        racks=database.get_active_racks(),
         today=datetime.now().strftime("%Y-%m-%d"),
     )
 
@@ -689,7 +711,7 @@ def edit_item(item_id):
         weight_str = request.form.get("weight_per_unit", "").strip()
         weight = float(weight_str) if weight_str else None
         expiration = _parse_date(request.form.get("earliest_expiration"), None)
-        shelving_unit = request.form.get("shelving_unit", "").strip() or None
+        shelving_unit = _resolve_shelving_unit(request.form)
 
         if source not in database.get_source_names():
             flash("Unknown source. Pick one from the list.", "danger")
@@ -705,6 +727,7 @@ def edit_item(item_id):
         "edit_item.html", item=item,
         categories=database.get_all_categories(),
         sources=database.get_all_sources(),
+        racks=database.get_active_racks(),
     )
 
 
@@ -1722,6 +1745,105 @@ def admin_delete_source(source_id):
     database.delete_source(source_id)
     flash(f"Deleted source '{target['name']}'.", "success")
     return redirect(url_for("admin_sources"))
+
+
+# ---------------------------------------------------------------------------
+# Admin routes — rack (storage location) management
+# ---------------------------------------------------------------------------
+
+def _parse_sort_order(raw):
+    """Parse a rack sort-order form value (default 100, floor 0)."""
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return 100
+    return value if value >= 0 else 0
+
+
+@app.route("/admin/racks", methods=["GET"])
+@admin_required
+def admin_racks():
+    """
+    Manage storage racks. The item forms offer this list as a dropdown so
+    locations stay consistent instead of drifting into near-duplicates typed
+    by hand. Sort order controls where a rack sits in those dropdowns — set it
+    to match the order a volunteer walks the shelves.
+    """
+    racks = database.get_all_racks()
+    usage = {r["name"]: database.count_items_for_rack(r["name"]) for r in racks}
+    return render_template("admin_racks.html", racks=racks, usage=usage)
+
+
+@app.route("/admin/racks/add", methods=["POST"])
+@admin_required
+def admin_add_rack():
+    """Create a new rack."""
+    name = request.form.get("name", "").strip()
+    sort_order = _parse_sort_order(request.form.get("sort_order"))
+
+    if not name:
+        flash("Rack name cannot be empty.", "danger")
+        return redirect(url_for("admin_racks"))
+
+    try:
+        database.add_rack(name, sort_order)
+        flash(f"Added rack '{name}'.", "success")
+    except Exception as e:
+        if "UNIQUE" in str(e).upper():
+            flash(f"A rack named '{name}' already exists.", "warning")
+        else:
+            raise
+    return redirect(url_for("admin_racks"))
+
+
+@app.route("/admin/racks/<int:rack_id>/update", methods=["POST"])
+@admin_required
+def admin_update_rack(rack_id):
+    """Rename a rack and/or change its sort order or active state."""
+    name = request.form.get("name", "").strip()
+    sort_order = _parse_sort_order(request.form.get("sort_order"))
+    active = request.form.get("active") == "1"
+
+    if not name:
+        flash("Rack name cannot be empty.", "danger")
+        return redirect(url_for("admin_racks"))
+
+    try:
+        database.update_rack(rack_id, name, sort_order, active)
+        flash("Rack updated.", "success")
+    except Exception as e:
+        if "UNIQUE" in str(e).upper():
+            flash(f"A rack named '{name}' already exists.", "warning")
+        else:
+            raise
+    return redirect(url_for("admin_racks"))
+
+
+@app.route("/admin/racks/<int:rack_id>/delete", methods=["POST"])
+@admin_required
+def admin_delete_rack(rack_id):
+    """
+    Delete a rack — only when no items are stored on it. A rack still holding
+    inventory should be deactivated instead, which hides it from the item
+    forms without stranding those items' locations.
+    """
+    racks = database.get_all_racks()
+    target = next((r for r in racks if r["id"] == rack_id), None)
+    if not target:
+        flash("Rack not found.", "danger")
+        return redirect(url_for("admin_racks"))
+
+    if database.count_items_for_rack(target["name"]) > 0:
+        flash(
+            f"'{target['name']}' still has items on it. Move them first, or "
+            "deactivate the rack instead of deleting it.",
+            "warning"
+        )
+        return redirect(url_for("admin_racks"))
+
+    database.delete_rack(rack_id)
+    flash(f"Deleted rack '{target['name']}'.", "success")
+    return redirect(url_for("admin_racks"))
 
 
 # ---------------------------------------------------------------------------

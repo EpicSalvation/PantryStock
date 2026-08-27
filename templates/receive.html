@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_macros.html" import rack_select, rack_select_script %}
 {% block title %}Receive Stock — Pantry Tracker{% endblock %}
 
 {% block content %}
@@ -268,16 +269,11 @@
             </select>
         </div>
 
-        <div class="form-group">
-            <label for="shelving_unit">Shelving unit (optional):</label>
-            <!--
-                Where this item is stored (e.g., "A3", "Freezer 2"). The
-                Distribute page sorts by this so counts can be entered one
-                shelf at a time.
-            -->
-            <input type="text" id="shelving_unit" name="shelving_unit"
-                   placeholder="e.g., A3 or Freezer 2">
-        </div>
+        <!--
+            Where this item is stored (e.g., "A3", "Freezer 2"). The Distribute
+            page sorts by this so counts can be entered one shelf at a time.
+        -->
+        {{ rack_select(racks, '', 'Shelving unit (optional):') }}
 
         <!--
             Two save paths: "Create Item" returns to the inventory list;
@@ -307,6 +303,7 @@
 {% endblock %}
 
 {% block scripts %}
+{{ rack_select_script() }}
 <script>
     // Client-side filter for the restock grid. Matches against name, source,
     // and shelving unit stamped on each <tr> as data-* attributes.

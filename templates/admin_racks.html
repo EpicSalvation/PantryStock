@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% block title %}Racks — Pantry Tracker{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <h1>Storage Racks</h1>
+</div>
+
+<div class="section">
+    <p class="help-text">
+        The physical locations stock is stored in — "A3", "Freezer 2",
+        "Back room shelf". Everywhere an item's location can be set (receiving
+        a new item, editing an item) offers this list as a dropdown, so
+        locations stay consistent instead of drifting into near-duplicates.
+        Staff can still type a one-off location that isn't on the list.
+        <strong>Sort order</strong> controls where a rack appears in those
+        dropdowns — number them in the order a volunteer walks the shelves.
+        A rack that still has items on it can't be deleted —
+        <strong>deactivate</strong> it instead to hide it from the item forms
+        while those items keep their location.
+    </p>
+</div>
+
+<div class="section">
+    <h2>Current Racks</h2>
+    {% if racks %}
+    <div class="table-responsive">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Items</th>
+                    <th>Edit name, order &amp; status</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for r in racks %}
+                <tr>
+                    <td>{{ usage[r.name] }}</td>
+                    <td>
+                        <form method="POST"
+                              action="{{ url_for('admin_update_rack', rack_id=r.id) }}"
+                              class="inline-form">
+                            <input type="text" name="name" value="{{ r.name }}"
+                                   required class="input-sm" aria-label="Rack name">
+                            <input type="number" name="sort_order" min="0"
+                                   value="{{ r.sort_order }}"
+                                   inputmode="numeric" class="input-sm"
+                                   aria-label="Sort order">
+                            <label style="font-weight: normal; font-size: 0.85rem;">
+                                <input type="checkbox" name="active" value="1"
+                                       {% if r.active %}checked{% endif %}
+                                       style="width: auto; min-height: 0;">
+                                Active
+                            </label>
+                            <button type="submit" class="btn btn-sm btn-primary">Save</button>
+                        </form>
+                    </td>
+                    <td class="action-cell">
+                        {% if usage[r.name] == 0 %}
+                        <form method="POST"
+                              action="{{ url_for('admin_delete_rack', rack_id=r.id) }}"
+                              onsubmit="return confirm('Delete rack {{ r.name }}?');"
+                              class="inline-form">
+                            <button type="submit" class="btn btn-sm btn-danger">Delete</button>
+                        </form>
+                        {% else %}
+                        <span class="help-text">in use</span>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p>No racks defined yet. Add the shelves, freezers and bins the pantry
+       stores stock on below — they'll appear as a dropdown on the item forms.</p>
+    {% endif %}
+</div>
+
+<div class="section">
+    <h2>Add New Rack</h2>
+    <form method="POST" action="{{ url_for('admin_add_rack') }}">
+        <div class="form-row">
+            <div class="form-group">
+                <label for="name">Name:</label>
+                <input type="text" id="name" name="name"
+                       placeholder="e.g., A3 or Freezer 2" required>
+            </div>
+            <div class="form-group">
+                <label for="sort_order">Sort Order:</label>
+                <input type="number" id="sort_order" name="sort_order"
+                       min="0" value="100" inputmode="numeric">
+            </div>
+        </div>
+        <button type="submit" class="btn btn-primary">Add Rack</button>
+    </form>
+</div>
+{% endblock %}

@@ -138,6 +138,24 @@ def init_db():
             )
         """)
 
+        # --- Racks ---
+        # The storage locations stock physically lives on ("A3", "Freezer 2").
+        # shelving_unit on items used to be free text typed into every form,
+        # which drifted into near-duplicates ("Freezer 2" / "freezer2"). The
+        # admin now maintains the canonical list here and the item forms offer
+        # it as a dropdown, with a type-it-in escape hatch for one-offs.
+        # active=0 retires a rack from the dropdowns without rewriting the
+        # items still assigned to it.
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS racks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                sort_order INTEGER NOT NULL DEFAULT 100,
+                active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+        """)
+
         # --- Items table ---
         # Each row is a unique (barcode, source) combination. Two rows can
         # share the same barcode if one is "Purchased" and the other is
@@ -353,6 +371,18 @@ def init_db():
             INSERT INTO sources (name, deduct_priority)
             SELECT DISTINCT source, 100 FROM items
             WHERE source NOT IN (SELECT name FROM sources)
+        """)
+
+        # Seed the rack list from whatever locations staff already typed into
+        # items, so the dropdown is populated on the first run after this
+        # upgrade instead of starting empty. Runs every startup (it's a no-op
+        # once every location is known), which also adopts any one-off
+        # location typed into an item form later.
+        db.execute("""
+            INSERT INTO racks (name)
+            SELECT DISTINCT TRIM(shelving_unit) FROM items
+            WHERE shelving_unit IS NOT NULL AND TRIM(shelving_unit) != ''
+              AND TRIM(shelving_unit) NOT IN (SELECT name FROM racks)
         """)
 
 
@@ -666,6 +696,78 @@ def _source_priority_map(db):
     """Map of source name → deduct_priority for ordering rollover deductions."""
     rows = db.execute("SELECT name, deduct_priority FROM sources").fetchall()
     return {row["name"]: row["deduct_priority"] for row in rows}
+
+
+# ---------------------------------------------------------------------------
+# Racks (storage locations)
+# ---------------------------------------------------------------------------
+
+def get_all_racks():
+    """
+    Return every rack, active or not, in walking order (sort_order then name).
+    Used by the admin Racks page, which needs to see retired racks too.
+    """
+    with get_db() as db:
+        return db.execute(
+            "SELECT * FROM racks ORDER BY sort_order, name"
+        ).fetchall()
+
+
+def get_active_racks():
+    """Return only active racks — the ones offered in the item-form dropdowns."""
+    with get_db() as db:
+        return db.execute(
+            "SELECT * FROM racks WHERE active = 1 ORDER BY sort_order, name"
+        ).fetchall()
+
+
+def add_rack(name, sort_order=100):
+    """Create a rack. Name must be unique. Returns the new id."""
+    with get_db() as db:
+        cursor = db.execute(
+            "INSERT INTO racks (name, sort_order) VALUES (?, ?)",
+            (name, sort_order)
+        )
+        return cursor.lastrowid
+
+
+def update_rack(rack_id, name, sort_order, active):
+    """
+    Rename a rack and/or change its order or active flag. A rename rewrites
+    shelving_unit on every item that pointed at the old name (items store the
+    location as text), so relabelling a shelf doesn't strand inventory.
+    """
+    with get_db() as db:
+        old = db.execute(
+            "SELECT name FROM racks WHERE id = ?", (rack_id,)
+        ).fetchone()
+        db.execute(
+            "UPDATE racks SET name = ?, sort_order = ?, active = ? WHERE id = ?",
+            (name, sort_order, 1 if active else 0, rack_id)
+        )
+        if old and old["name"] != name:
+            db.execute(
+                "UPDATE items SET shelving_unit = ? WHERE shelving_unit = ?",
+                (name, old["name"])
+            )
+
+
+def count_items_for_rack(name):
+    """How many item rows sit on this rack (guards deletion)."""
+    with get_db() as db:
+        row = db.execute(
+            "SELECT COUNT(*) AS cnt FROM items WHERE shelving_unit = ?", (name,)
+        ).fetchone()
+        return row["cnt"]
+
+
+def delete_rack(rack_id):
+    """
+    Delete a rack. The route only allows this when no items are on it —
+    otherwise the admin should deactivate it instead.
+    """
+    with get_db() as db:
+        db.execute("DELETE FROM racks WHERE id = ?", (rack_id,))
 
 
 # ---------------------------------------------------------------------------

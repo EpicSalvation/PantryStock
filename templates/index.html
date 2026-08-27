@@ -47,9 +47,9 @@
     they're instant on a phone even over a slow connection — the full list is
     already on the page, so sorting and filtering just reorder/hide the cards
     (see applyView() below). Sort covers rack and category (the two asked-for
-    keys) plus name/source/quantity/expiration; the filter surfaces items
-    missing a field (e.g. everything with no weight) so gaps are easy to find
-    and fill.
+    keys) plus name/source/quantity/expiration; the filter defaults to items
+    in stock and can surface items missing a field (e.g. everything with no
+    weight) so gaps are easy to find and fill.
 -->
 <div class="list-controls">
     <div class="search-bar">
@@ -74,6 +74,7 @@
         <div class="form-group">
             <label for="filter-select">Show</label>
             <select id="filter-select" onchange="applyView()">
+                <option value="in-stock" selected>In stock (1 or more)</option>
                 <option value="all">All items</option>
                 <option value="out">Out of stock (0 or less)</option>
                 <option value="low">Low stock (1–5)</option>
@@ -206,6 +207,9 @@
     };
 
     var filters = {
+        // Default view: the shelves as they actually are, so zeroed-out items
+        // don't pad the list. "All items" brings them back.
+        'in-stock': function(c) { var q = cardNum(c, 'data-qty'); return q === null || q > 0; },
         'all': function() { return true; },
         'out': function(c) { var q = cardNum(c, 'data-qty'); return q !== null && q <= 0; },
         'low': function(c) { var q = cardNum(c, 'data-qty'); return q !== null && q > 0 && q <= 5; },
@@ -239,7 +243,7 @@
         });
 
         // Filter + search: hide non-matching cards and tally what's shown.
-        var filterFn = filters[filterKey] || filters.all;
+        var filterFn = filters[filterKey] || filters['in-stock'];
         var shown = 0;
         allCards.forEach(function(card) {
             var visible = filterFn(card) && matchesSearch(card, q);

@@ -816,6 +816,38 @@ a.dash-tile:hover {
     gap: 0.5rem;
 }
 
+/* --- Receiving report totals --- */
+
+.data-table .num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.data-table .subtotal-row td {
+    font-weight: 600;
+    background: #f9fafb;
+}
+
+.data-table .total-row td {
+    font-weight: 700;
+    border-top: 2px solid #9ca3af;
+}
+
+.data-table .source-heading td {
+    padding-top: 1rem;
+    font-weight: 700;
+    border-bottom: 2px solid #d1d5db;
+}
+
+.report-note {
+    padding: 0.6rem 0.75rem;
+    border-radius: 6px;
+    background: #fffbeb;
+    color: #92400e;
+    border: 1px solid #fde68a;
+    font-size: 0.9rem;
+}
+
 /* --- Trends chart (monthly trends report) ---
  * Pure-CSS stacked horizontal bars: one row per month, segments per source.
  * 2px gaps in the surface colour separate segments; the data end (right)

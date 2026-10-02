@@ -10,6 +10,7 @@
     Strip of links to the specialised reports, so the main nav stays small.
 -->
 <div class="section report-nav">
+    <a href="{{ url_for('received_report') }}" class="btn btn-sm btn-secondary">Food Received</a>
     <a href="{{ url_for('trends') }}" class="btn btn-sm btn-secondary">Monthly Trends</a>
     <a href="{{ url_for('shopping_list') }}" class="btn btn-sm btn-secondary">Shopping List</a>
     <a href="{{ url_for('expiring') }}" class="btn btn-sm btn-secondary">Expiring Soon</a>

@@ -1,0 +1,152 @@
+{% extends "base.html" %}
+{% block title %}Food Received {{ report.label }} — Pantry Tracker{% endblock %}
+
+{% block content %}
+<div class="page-header no-print">
+    <h1>Food Received</h1>
+    <div class="header-actions">
+        <button class="btn btn-primary" onclick="window.print()">Print</button>
+        <a href="{{ url_for('reports') }}" class="btn btn-sm btn-secondary">← Reports</a>
+    </div>
+</div>
+
+<!--
+    Month picker. The pantry reports to funders monthly, so the report covers
+    one calendar month; it defaults to last month since it's usually run just
+    after a month closes. The detail toggle adds the per-category breakdown.
+-->
+<div class="section no-print">
+    <p class="help-text">
+        Pounds of food received in a month, broken out by source. Turn on
+        <strong>Show category detail</strong> for items and pounds by category
+        within each source.
+    </p>
+    <form method="GET" class="date-picker-form">
+        <div class="form-row">
+            <div class="form-group">
+                <label for="month">Month:</label>
+                <input type="month" id="month" name="month" value="{{ report.month }}">
+            </div>
+            <div class="form-group">
+                <label>
+                    <input type="checkbox" name="detail" value="1" {% if detail %}checked{% endif %}>
+                    Show category detail
+                </label>
+            </div>
+            <button type="submit" class="btn btn-primary">Update</button>
+        </div>
+    </form>
+    <div class="report-nav" style="margin-top: 0.75rem;">
+        <a href="{{ url_for('received_report', month=prev_month, detail='1' if detail else None) }}"
+           class="btn btn-sm btn-secondary">← Previous month</a>
+        <a href="{{ url_for('received_report', month=next_month, detail='1' if detail else None) }}"
+           class="btn btn-sm btn-secondary">Next month →</a>
+    </div>
+</div>
+
+{% set t = report.total %}
+<div class="section">
+    <h2>Food Received — {{ report.label }}</h2>
+    <p class="help-text">{{ report.start_date }} to {{ report.end_date }}</p>
+
+    {% if report.sources %}
+    <div class="table-responsive">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Source</th>
+                    <th class="num">Items</th>
+                    <th class="num">Weight (lbs)</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for s in report.sources %}
+                <tr>
+                    <td>
+                        <span class="badge badge-{{ source_badge(s.name) }}">{{ s.name }}</span>
+                    </td>
+                    <td class="num">{{ s.quantity }}</td>
+                    <td class="num">{{ "%.1f"|format(s.weight / 16.0) }}</td>
+                </tr>
+                {% endfor %}
+                <tr class="total-row">
+                    <td>Total</td>
+                    <td class="num">{{ t.quantity }}</td>
+                    <td class="num">{{ "%.1f"|format(t.weight / 16.0) }}</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+
+    {% if t.unweighed %}
+    <p class="report-note" style="margin-top: 0.75rem;">
+        {{ t.unweighed }} item{{ "s" if t.unweighed != 1 }} received this month
+        had no weight recorded, so the pound totals are low. Add a weight per
+        unit to those items (or correct the receipt) to include them.
+    </p>
+    {% endif %}
+
+    <div class="export-section no-print">
+        <a href="{{ url_for('received_report_csv', month=report.month) }}"
+           class="btn btn-secondary">Export Summary CSV</a>
+        <a href="{{ url_for('received_report_csv', month=report.month, detail='1') }}"
+           class="btn btn-secondary">Export Detailed CSV</a>
+    </div>
+    {% else %}
+    <div class="empty-state">
+        <p>No food was received in {{ report.label }}.</p>
+    </div>
+    {% endif %}
+</div>
+
+{% if detail and report.sources %}
+<!--
+    Detailed view: each source gets a heading row, then one row per category
+    with items and pounds, then a subtotal. Category is the item's current
+    category.
+-->
+<div class="section">
+    <h2>By Category and Source</h2>
+    <div class="table-responsive">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Category</th>
+                    <th class="num">Items</th>
+                    <th class="num">Weight (lbs)</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for s in report.sources %}
+                <tr class="source-heading">
+                    <td colspan="3">
+                        <span class="badge badge-{{ source_badge(s.name) }}">{{ s.name }}</span>
+                    </td>
+                </tr>
+                {% for c in s.categories %}
+                <tr>
+                    <td>
+                        {{ c.name }}
+                        {% if c.unweighed %}<span class="help-text">({{ c.unweighed }} without weight)</span>{% endif %}
+                    </td>
+                    <td class="num">{{ c.quantity }}</td>
+                    <td class="num">{{ "%.1f"|format(c.weight / 16.0) }}</td>
+                </tr>
+                {% endfor %}
+                <tr class="subtotal-row">
+                    <td>{{ s.name }} subtotal</td>
+                    <td class="num">{{ s.quantity }}</td>
+                    <td class="num">{{ "%.1f"|format(s.weight / 16.0) }}</td>
+                </tr>
+                {% endfor %}
+                <tr class="total-row">
+                    <td>Total</td>
+                    <td class="num">{{ t.quantity }}</td>
+                    <td class="num">{{ "%.1f"|format(t.weight / 16.0) }}</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endif %}
+{% endblock %}

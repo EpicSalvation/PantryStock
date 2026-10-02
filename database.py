@@ -1221,6 +1221,31 @@ def get_received_summary(start_date, end_date):
         ).fetchall()
 
 
+def get_received_by_source_category(start_date, end_date):
+    """
+    Received-stock totals for a date range grouped by source and category —
+    the raw rows behind the monthly receiving report. unweighed_quantity
+    counts units received with no recorded weight, so the report can flag
+    that the pound totals undercount.
+    """
+    with get_db() as db:
+        return db.execute(
+            """SELECT i.source,
+                      COALESCE(c.name, 'Uncategorized') AS category,
+                      SUM(r.quantity) AS total_quantity,
+                      SUM(r.total_weight) AS total_weight,
+                      SUM(CASE WHEN r.total_weight IS NULL THEN r.quantity
+                               ELSE 0 END) AS unweighed_quantity
+               FROM receipts r
+               JOIN items i ON r.item_id = i.id
+               LEFT JOIN categories c ON i.category_id = c.id
+               WHERE r.received_date >= ? AND r.received_date <= ?
+               GROUP BY i.source, category
+               ORDER BY i.source, category""",
+            (start_date, end_date)
+        ).fetchall()
+
+
 def get_recent_receipts(limit=300):
     """
     Recent receiving events with their item's name/source, newest first.

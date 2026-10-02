@@ -1421,6 +1421,147 @@ def waste_csv():
     return response
 
 
+def _parse_month(raw):
+    """
+    Validate a YYYY-MM query value. Defaults to last month — the receiving
+    report is usually run just after a month closes.
+    """
+    if raw:
+        try:
+            return datetime.strptime(raw, "%Y-%m").date()
+        except ValueError:
+            pass
+    return (date.today().replace(day=1) - timedelta(days=1)).replace(day=1)
+
+
+def _shift_month(first, delta):
+    """First day of the month delta months away from first."""
+    year, month = divmod(first.year * 12 + first.month - 1 + delta, 12)
+    return date(year, month + 1, 1)
+
+
+def _build_received_report(month_start):
+    """
+    Pivot the receiving rows for one calendar month into a per-source
+    summary and a per-source, per-category breakdown. Weights stay in oz
+    here; templates and CSV convert to lbs.
+    """
+    start_date = month_start.strftime("%Y-%m-%d")
+    end_date = (_shift_month(month_start, 1) - timedelta(days=1)).strftime("%Y-%m-%d")
+    rows = database.get_received_by_source_category(start_date, end_date)
+
+    # Sources in their configured order, with any retired/renamed source
+    # names still on old items tacked on the end.
+    order = [s["name"] for s in database.get_all_sources()]
+    seen = []
+    for r in rows:
+        if r["source"] not in seen:
+            seen.append(r["source"])
+    sources = [s for s in order if s in seen] + [s for s in seen if s not in order]
+
+    def blank(name):
+        return {"name": name, "quantity": 0, "weight": 0.0, "unweighed": 0}
+
+    def add(total, r):
+        total["quantity"] += r["total_quantity"] or 0
+        total["weight"] += r["total_weight"] or 0
+        total["unweighed"] += r["unweighed_quantity"] or 0
+
+    by_source = {s: dict(blank(s), categories=[]) for s in sources}
+    grand = blank("Total")
+    for r in rows:
+        group = by_source[r["source"]]
+        cat = blank(r["category"])
+        add(cat, r)
+        group["categories"].append(cat)
+        add(group, r)
+        add(grand, r)
+
+    # Alphabetical categories, with "Uncategorized" sinking to the bottom.
+    for group in by_source.values():
+        group["categories"].sort(
+            key=lambda c: (c["name"] == "Uncategorized", c["name"].lower())
+        )
+
+    return {
+        "month": month_start.strftime("%Y-%m"),
+        "label": month_start.strftime("%B %Y"),
+        "start_date": start_date,
+        "end_date": end_date,
+        "sources": [by_source[s] for s in sources],
+        "total": grand,
+    }
+
+
+@app.route("/reports/received")
+@login_required
+def received_report():
+    """
+    Monthly receiving report: pounds of food received, broken out by source
+    (the number funders like Second Harvest ask for), with an optional
+    per-category breakdown of items and pounds within each source.
+    """
+    month_start = _parse_month(request.args.get("month"))
+    detail = request.args.get("detail") == "1"
+    report = _build_received_report(month_start)
+    return render_template(
+        "report_received.html",
+        report=report,
+        detail=detail,
+        prev_month=_shift_month(month_start, -1).strftime("%Y-%m"),
+        next_month=_shift_month(month_start, 1).strftime("%Y-%m"),
+    )
+
+
+@app.route("/reports/received/csv")
+@login_required
+def received_report_csv():
+    """Export the monthly receiving report (summary, plus detail if asked)."""
+    month_start = _parse_month(request.args.get("month"))
+    detail = request.args.get("detail") == "1"
+    report = _build_received_report(month_start)
+
+    def lbs(oz):
+        return f"{oz / 16.0:.1f}"
+
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["Pantry Food Received Report"])
+    writer.writerow([f"Month: {report['label']}"])
+    writer.writerow([f"Date Range: {report['start_date']} to {report['end_date']}"])
+    writer.writerow([])
+    writer.writerow(["Summary by Source"])
+    writer.writerow(["Source", "Items Received", "Weight (lbs)",
+                     "Items Without Weight"])
+    for s in report["sources"]:
+        writer.writerow([s["name"], s["quantity"], lbs(s["weight"]),
+                         s["unweighed"]])
+    t = report["total"]
+    writer.writerow(["Total", t["quantity"], lbs(t["weight"]), t["unweighed"]])
+
+    if detail:
+        writer.writerow([])
+        writer.writerow(["Detail by Source and Category"])
+        writer.writerow(["Source", "Category", "Items Received",
+                         "Weight (lbs)", "Items Without Weight"])
+        for s in report["sources"]:
+            for c in s["categories"]:
+                writer.writerow([s["name"], c["name"], c["quantity"],
+                                 lbs(c["weight"]), c["unweighed"]])
+            writer.writerow([f"{s['name']} subtotal", "", s["quantity"],
+                             lbs(s["weight"]), s["unweighed"]])
+        writer.writerow(["Total", "", t["quantity"], lbs(t["weight"]),
+                         t["unweighed"]])
+
+    kind = "detail" if detail else "summary"
+    response = make_response(output.getvalue())
+    response.headers["Content-Type"] = "text/csv; charset=utf-8"
+    response.headers["Content-Disposition"] = (
+        f"attachment; filename=pantry_received_{report['month']}_{kind}.csv"
+    )
+    return response
+
+
 def _day_report_data(day_date):
     """
     Everything the day summary and poster need for one pantry day: the day

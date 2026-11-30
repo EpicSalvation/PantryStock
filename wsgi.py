@@ -1,6 +1,10 @@
 """
 WSGI entry point.
 
+PantryStock — inventory tracking for small food pantries.
+Copyright (C) 2026 The Starving Martian.
+Licensed under the GNU AGPL v3.0 only. See the LICENSE file.
+
 Both Gunicorn (VPS) and cPanel's Passenger look for an 'application' callable
 in this module. By exposing app as 'application' here, the same code deploys
 under either hosting model without changes.

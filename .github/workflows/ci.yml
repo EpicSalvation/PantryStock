@@ -1,0 +1,210 @@
+name: CI
+
+on:
+  # Deliberately NOT branches: ["**"]. While a pull request is open, a push to
+  # its branch fires both `push` and `pull_request` for the same commit: two
+  # runs, double the billed minutes, identical signal. Limiting `push` to main
+  # means a branch is covered by `pull_request` once a PR exists, and main is
+  # covered directly after a merge.
+  #
+  # The gap this leaves: a branch with no PR open gets no CI. If you want a
+  # check before opening the PR, run it from the Actions tab via the
+  # workflow_dispatch trigger below, or just open the PR as a draft.
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: tests (${{ matrix.os }}, py${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Linux is the real deployment target (cPanel/Passenger shared hosting).
+        # Windows is the development platform, and is where the failures most
+        # likely to actually bite originate: path separators and CRLF.
+        #
+        # No macOS job, by board decision. PantryStock is pure Python with a
+        # Linux-only deployment target, so a macOS runner verified contributor
+        # convenience rather than a shipping platform -- while costing 10x the
+        # billed minutes of a Linux job on a private repo. It also could not
+        # get a hosted runner: its last two attempts queued ~15 minutes and
+        # then failed with "not acquired by Runner of type hosted".
+        #
+        # If PantryStock ever ships something built per-platform, this comes
+        # back. A macOS contributor's own check is `python -m pytest tests/`.
+        os: [ubuntu-latest]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        include:
+          # DEPLOYING.md promises self-hosters "Python 3.9 or newer", and 3.9 is
+          # still what a lot of cPanel shared hosting offers, so it has to stay
+          # tested. But ubuntu-latest is now Ubuntu 26.04 and actions/python-versions
+          # publishes no 3.9 build for it (newest is 24.04), so setup-python fails
+          # outright there. Pin this one job to the newest image that still has 3.9.
+          # If this ever needs moving again, the floor in DEPLOYING.md is the thing
+          # to reconsider -- do not just delete the job.
+          - os: ubuntu-24.04
+            python-version: "3.9"
+          - os: windows-latest
+            python-version: "3.12"
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Run smoke suite
+        run: python -m pytest tests/ -v
+
+      - name: Verify the app imports and registers its routes
+        # Catches an import-time break (a missing dependency, a syntax error in
+        # a rarely-touched module) even if a test somehow stubs it out. Uses a
+        # temp DATABASE_PATH so no stray pantry.db is created in the checkout.
+        shell: bash
+        env:
+          DATABASE_PATH: ${{ runner.temp }}/ci-import-check.db
+        run: |
+          python -c "
+          import wsgi
+          rules = list(wsgi.application.url_map.iter_rules())
+          assert len(rules) > 40, f'expected the full route table, got {len(rules)}'
+          print(f'OK: {len(rules)} routes registered')
+          "
+
+      - name: Check the working tree is clean after tests
+        # The suite must never write into the repo — a pantry.db committed by
+        # accident would leak a real deployment's data.
+        shell: bash
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "::error::tests left files behind in the working tree:"
+            git status --porcelain
+            exit 1
+          fi
+          echo "OK: working tree clean"
+
+  lint:
+    name: syntax and hygiene checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Byte-compile every module
+        run: python -m compileall -q app.py config.py database.py security.py wsgi.py tests/
+
+      - name: Confirm the AGPL-3.0 LICENSE is present
+        # PantryStock is meant to be forked and self-hosted by other churches.
+        # Shipping without a license leaves every one of them without
+        # permission to use it. The board chose AGPL-3.0-only, so this checks
+        # the file is actually that license and not an empty placeholder.
+        run: |
+          if [ ! -f LICENSE ]; then
+            echo "::error::LICENSE file is missing"
+            exit 1
+          fi
+          grep -q "GNU AFFERO GENERAL PUBLIC LICENSE" LICENSE || {
+            echo "::error::LICENSE is not the GNU AGPL"
+            exit 1
+          }
+          grep -q "13. Remote Network Interaction" LICENSE || {
+            echo "::error::LICENSE is missing AGPL section 13"
+            exit 1
+          }
+          echo "OK: $(head -n 1 LICENSE)"
+
+      - name: Confirm the source offer reaches every page
+        # AGPL section 13 obliges each church that runs PantryStock to offer
+        # its source to its own volunteers. The footer link in base.html is how
+        # an unmodified deployment satisfies that without its operator having
+        # to do anything, so losing the link quietly puts them in breach.
+        run: |
+          grep -q 'source_url' templates/base.html || {
+            echo "::error::templates/base.html no longer renders the source link"
+            exit 1
+          }
+          grep -q 'SOURCE_URL' config.py || {
+            echo "::error::config.py no longer defines SOURCE_URL"
+            exit 1
+          }
+          echo "OK: source offer present"
+
+      - name: Confirm no page loads JavaScript from a CDN
+        # A CDN script tag is an outage that stops scanning mid-pantry-day and
+        # a third party with same-origin code execution on the PIN screen.
+        run: |
+          hits=$(grep -rnE '<script[^>]+src="(https?:)?//' templates/ || true)
+          if [ -n "$hits" ]; then
+            echo "::error::templates load remote scripts:"
+            echo "$hits"
+            exit 1
+          fi
+          echo "OK: all scripts served from this origin"
+
+      - name: Confirm the vendored scanner matches upstream byte for byte
+        # The library is shipped, not fetched, so nothing else verifies it.
+        # A mismatch means either an edit nobody can audit or a line-ending
+        # conversion from a Windows checkout.
+        run: |
+          expected=660b12437b1d747e3e68b8be0685c08cb728140110ad213f167b14b66f8b1d8e
+          actual=$(sha256sum static/js/html5-qrcode-2.3.8.min.js | cut -d' ' -f1)
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::vendored html5-qrcode changed: $actual"
+            exit 1
+          fi
+          test -s static/js/html5-qrcode-LICENSE.txt || {
+            echo "::error::the vendored library's Apache-2.0 license text is missing"
+            exit 1
+          }
+          echo "OK: vendored scanner verified"
+
+      - name: Confirm no database file is tracked in git
+        run: |
+          tracked=$(git ls-files '*.db' '*.db-wal' '*.db-shm' '*.sqlite' '*.sqlite3')
+          if [ -n "$tracked" ]; then
+            echo "::error::database files are tracked in git:"
+            echo "$tracked"
+            exit 1
+          fi
+          echo "OK: no database files tracked"
+
+      - name: Confirm the shipped .htaccess still denies the database
+        # The seatbelt for self-hosters who unzip the app into public_html.
+        # Losing these lines silently re-opens a plain-HTTP database download.
+        run: |
+          for token in db-wal db-shm sqlite3; do
+            grep -q "$token" .htaccess || {
+              echo "::error::.htaccess no longer matches $token database files"
+              exit 1
+            }
+          done
+          grep -q 'Require all denied' .htaccess || {
+            echo "::error::.htaccess has no Apache 2.4 deny directive"
+            exit 1
+          }
+          grep -q 'Deny from all' .htaccess || {
+            echo "::error::.htaccess has no Apache 2.2 deny directive"
+            exit 1
+          }
+          echo "OK: .htaccess protections present"

@@ -1,0 +1,35 @@
+# PantryStock is developed on Windows and deployed to Linux shared hosting, so
+# line endings need to be deterministic rather than whatever the contributor's
+# checkout happened to produce.
+
+# Normalise text files to LF in the repository.
+* text=auto
+
+# These are read by a Linux web server or shell and must be LF in the working
+# copy too. A contributor on Windows who uploads a CRLF .htaccess over FTP in
+# binary mode can get an Apache 500, and a CRLF shell script will not run.
+.htaccess       text eol=lf
+*.sh            text eol=lf
+*.py            text eol=lf
+*.yml           text eol=lf
+*.yaml          text eol=lf
+
+# Windows-only helper: keep CRLF so double-clicking it works.
+*.bat           text eol=crlf
+
+# Vendored third-party JavaScript. Byte-identical to the published upstream
+# package and checked by SHA-256 in CI, so no end-of-line conversion may touch
+# it in either direction.
+static/js/*.min.js  -text
+
+# Binary assets — never touch these.
+*.png           binary
+*.jpg           binary
+*.jpeg          binary
+*.gif           binary
+*.ico           binary
+*.woff          binary
+*.woff2         binary
+*.db            binary
+*.sqlite        binary
+*.sqlite3       binary

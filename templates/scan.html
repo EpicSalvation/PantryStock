@@ -62,11 +62,15 @@
     camera permissions dialog, video stream management, and frame-by-frame
     barcode detection.
 
-    We load it from unpkg CDN for simplicity. In a production deployment you
-    might vendor this locally to avoid the CDN dependency, but for a pantry
-    app the CDN is fine — volunteers need internet access anyway.
+    Served from this installation, not from a CDN. "Volunteers need internet
+    access anyway" was the old argument for loading it from unpkg.com, and it
+    conflated having internet with unpkg being reachable and uncompromised: a
+    CDN outage or a church network filter stopped scanning mid-pantry-day, and
+    a tampered response would have run arbitrary JavaScript on the same origin
+    as the PIN screen. Provenance, version and checksum are in
+    static/js/README.md; CI verifies the checksum.
 -->
-<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script src="{{ url_for('static', filename='js/html5-qrcode-2.3.8.min.js') }}"></script>
 <script>
     // Track whether we're currently processing a scan result. Without this
     // debounce, the scanner fires the callback multiple times for the same

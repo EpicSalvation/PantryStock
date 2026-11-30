@@ -10,13 +10,18 @@
 
     <!--
         Content-Security-Policy: restricts where scripts/styles can load from.
-        'self' = same origin only. The unpkg.com CDN is allowed for html5-qrcode.
+        'self' = same origin only, for every directive that can be — no CDN is
+        whitelisted, because the barcode scanner library is now vendored into
+        static/js/ (see static/js/README.md). Open Food Facts is not listed in
+        connect-src either: that lookup happens server-side in app.py, so the
+        browser never talks to it.
+
         'unsafe-inline' is needed for the inline <style> blocks in templates;
         ideally we'd move those to external CSS and use nonces, but for a
         pantry-scale app the complexity tradeoff isn't worth it.
     -->
     <meta http-equiv="Content-Security-Policy"
-          content="default-src 'self'; script-src 'self' https://unpkg.com 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://world.openfoodfacts.org">
+          content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'">
 
     <title>{% block title %}Pantry Inventory{% endblock %}</title>
 
@@ -55,6 +60,26 @@
     </nav>
     {% endif %}
 
+    <!--
+        Configuration warning banner. Shown only when PANTRYSTOCK_DEV or
+        ALLOW_INSECURE_DEFAULTS is suppressing the 503 configuration page, so
+        a temporary escape hatch cannot be left on and forgotten. See
+        security.py.
+    -->
+    {% if security_warnings %}
+    <div class="config-warning" role="alert">
+        <strong>Insecure configuration.</strong>
+        {% if dev_mode %}Development mode is on.{% else %}
+        ALLOW_INSECURE_DEFAULTS is set, so these problems are not blocking the app:
+        {% endif %}
+        <ul>
+            {% for problem in security_warnings %}
+            <li>{{ problem.title }} — {{ problem.fix }}</li>
+            {% endfor %}
+        </ul>
+    </div>
+    {% endif %}
+
     <main class="container">
         <!--
             Flash messages: Flask's flash() system puts one-time messages into
@@ -76,6 +101,26 @@
 
         {% block content %}{% endblock %}
     </main>
+
+    <!--
+        Footer. The source link is not decoration: PantryStock is licensed
+        AGPL-3.0-only, and section 13 of that license requires anyone running
+        it for other people over a network to offer those people its source.
+        Rendering the link on every page — including the login page, the only
+        page an anonymous visitor sees — means an unmodified deployment
+        complies without its operator having to do anything.
+
+        If you modify PantryStock and run it for others, repoint SOURCE_URL at
+        your own source. See config.py.
+    -->
+    <footer class="site-footer">
+        <p>
+            PantryStock — free software under the
+            <a href="https://www.gnu.org/licenses/agpl-3.0.html" rel="noopener">GNU&nbsp;AGPL&nbsp;v3</a>
+            &middot;
+            <a href="{{ source_url }}" rel="noopener">Source code</a>
+        </p>
+    </footer>
 
     {% block scripts %}{% endblock %}
 </body>

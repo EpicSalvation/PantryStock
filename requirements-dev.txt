@@ -1,0 +1,9 @@
+# Development and CI dependencies. Not needed on a deployed pantry server —
+# install these only when running the test suite.
+#
+#   pip install -r requirements.txt -r requirements-dev.txt
+#   python -m pytest tests/
+
+-r requirements.txt
+
+pytest>=8.0,<10.0

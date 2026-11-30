@@ -46,6 +46,14 @@ def app(tmp_path, monkeypatch):
     monkeypatch.setattr(database.config, "DEFAULT_VOLUNTEER_PIN", TEST_VOLUNTEER_PIN)
     monkeypatch.setattr(database.config, "DEFAULT_ADMIN_PIN", TEST_ADMIN_PIN)
 
+    # Present as a correctly configured production deployment: a supplied
+    # SECRET_KEY and no published default PIN in play. Without this the startup
+    # gate in security.py would 503 every page, which is the behaviour
+    # test_hardening.py asserts deliberately rather than by accident.
+    monkeypatch.setattr(config, "SECRET_KEY_IS_GENERATED", False)
+    monkeypatch.setattr(config, "DEV_MODE", False)
+    monkeypatch.setattr(config, "ALLOW_INSECURE_DEFAULTS", False)
+
     import app as app_module
 
     flask_app = app_module.app
@@ -54,15 +62,23 @@ def app(tmp_path, monkeypatch):
     # send over its pseudo-HTTP transport. Relax it so login tests can hold a session.
     flask_app.config["SESSION_COOKIE_SECURE"] = False
 
-    # ensure_db() is a before_request hook guarded by a flag on the app object.
-    # Clear it so each test re-initialises against its own tmp database.
-    if hasattr(flask_app, "_db_initialized"):
-        delattr(flask_app, "_db_initialized")
-
+    _reset_app_caches(flask_app)
     yield flask_app
+    _reset_app_caches(flask_app)
 
-    if hasattr(flask_app, "_db_initialized"):
-        delattr(flask_app, "_db_initialized")
+
+def _reset_app_caches(flask_app):
+    """
+    Drop the per-process caches hung off the Flask app object.
+
+    app.py is a module-level singleton, so the same app instance is reused by
+    every test. _db_initialized gates the lazy schema creation and
+    _security_problems caches the startup security check; leaving either set
+    would carry one test's database or configuration into the next.
+    """
+    for attr in ("_db_initialized", "_security_problems"):
+        if hasattr(flask_app, attr):
+            delattr(flask_app, attr)
 
 
 @pytest.fixture

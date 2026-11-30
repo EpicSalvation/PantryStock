@@ -1,6 +1,10 @@
 """
 Data access layer.
 
+PantryStock — inventory tracking for small food pantries.
+Copyright (C) 2026 The Starving Martian.
+Licensed under the GNU AGPL v3.0 only. See the LICENSE file.
+
 All SQL lives here behind plain-Python functions so the rest of the app never
 sees a cursor. This is the only file that would need a rewrite for a Postgres
 migration — every function's signature and return shape stays the same; only
@@ -19,6 +23,7 @@ which is the main practical improvement for multi-phone access.
 
 import sqlite3
 import hashlib
+import logging
 import secrets
 import time
 import os
@@ -26,6 +31,11 @@ from contextlib import contextmanager
 from datetime import datetime, date
 
 import config
+
+# Propagates to the root logger, so this lands in the web server's error log
+# (Passenger/Gunicorn stderr). It deliberately does not go through app.logger:
+# database.py must stay importable without Flask.
+logger = logging.getLogger(__name__)
 
 
 def _get_connection():
@@ -465,9 +475,39 @@ def _seed_default_pins(db):
     Insert the default volunteer and admin PINs on first run. These come
     from config (which reads from environment variables), so they can be
     set before first deploy without editing code.
+
+    PINs published in this repository are refused outside development: seeding
+    only runs while the pins table is empty, so a publicly known PIN written
+    here could not afterwards be corrected by setting the environment variable
+    that was supposed to prevent it. Leaving the table empty keeps that fix
+    working, and security.py turns the empty table into a 503 page explaining
+    what to set. See security.seeding_published_defaults_is_allowed().
     """
-    for role, pin in [("volunteer", config.DEFAULT_VOLUNTEER_PIN),
-                      ("admin", config.DEFAULT_ADMIN_PIN)]:
+    # Imported here rather than at module scope: security.py reads this module,
+    # and a top-level import either way round would be circular.
+    import security
+
+    requested = [("volunteer", config.DEFAULT_VOLUNTEER_PIN),
+                 ("admin", config.DEFAULT_ADMIN_PIN)]
+
+    if not security.seeding_published_defaults_is_allowed():
+        published = config.PUBLISHED_DEFAULT_PINS
+        refused = [role for role, pin in requested if pin == published.get(role)]
+        if refused:
+            logger.warning(
+                "Refusing to create a PIN for %s: the configured value is a "
+                "default published in PantryStock's README. Set %s to values "
+                "of your own and restart.",
+                " and ".join(refused),
+                " and ".join(
+                    "DEFAULT_%s_PIN" % role.upper() for role in refused
+                ),
+            )
+            requested = [
+                (role, pin) for role, pin in requested if role not in refused
+            ]
+
+    for role, pin in requested:
         salt = secrets.token_hex(16)
         pin_hash = _hash_pin(pin, salt)
         db.execute(

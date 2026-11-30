@@ -86,18 +86,72 @@ jobs:
           python-version: "3.12"
 
       - name: Byte-compile every module
-        run: python -m compileall -q app.py config.py database.py wsgi.py tests/
+        run: python -m compileall -q app.py config.py database.py security.py wsgi.py tests/
 
-      - name: Confirm a LICENSE file is present
+      - name: Confirm the AGPL-3.0 LICENSE is present
         # PantryStock is meant to be forked and self-hosted by other churches.
         # Shipping without a license leaves every one of them without
-        # permission to use it. This gate fails the build if it goes missing.
+        # permission to use it. The board chose AGPL-3.0-only, so this checks
+        # the file is actually that license and not an empty placeholder.
         run: |
           if [ ! -f LICENSE ]; then
             echo "::error::LICENSE file is missing"
             exit 1
           fi
+          grep -q "GNU AFFERO GENERAL PUBLIC LICENSE" LICENSE || {
+            echo "::error::LICENSE is not the GNU AGPL"
+            exit 1
+          }
+          grep -q "13. Remote Network Interaction" LICENSE || {
+            echo "::error::LICENSE is missing AGPL section 13"
+            exit 1
+          }
           echo "OK: $(head -n 1 LICENSE)"
+
+      - name: Confirm the source offer reaches every page
+        # AGPL section 13 obliges each church that runs PantryStock to offer
+        # its source to its own volunteers. The footer link in base.html is how
+        # an unmodified deployment satisfies that without its operator having
+        # to do anything, so losing the link quietly puts them in breach.
+        run: |
+          grep -q 'source_url' templates/base.html || {
+            echo "::error::templates/base.html no longer renders the source link"
+            exit 1
+          }
+          grep -q 'SOURCE_URL' config.py || {
+            echo "::error::config.py no longer defines SOURCE_URL"
+            exit 1
+          }
+          echo "OK: source offer present"
+
+      - name: Confirm no page loads JavaScript from a CDN
+        # A CDN script tag is an outage that stops scanning mid-pantry-day and
+        # a third party with same-origin code execution on the PIN screen.
+        run: |
+          hits=$(grep -rnE '<script[^>]+src="(https?:)?//' templates/ || true)
+          if [ -n "$hits" ]; then
+            echo "::error::templates load remote scripts:"
+            echo "$hits"
+            exit 1
+          fi
+          echo "OK: all scripts served from this origin"
+
+      - name: Confirm the vendored scanner matches upstream byte for byte
+        # The library is shipped, not fetched, so nothing else verifies it.
+        # A mismatch means either an edit nobody can audit or a line-ending
+        # conversion from a Windows checkout.
+        run: |
+          expected=660b12437b1d747e3e68b8be0685c08cb728140110ad213f167b14b66f8b1d8e
+          actual=$(sha256sum static/js/html5-qrcode-2.3.8.min.js | cut -d' ' -f1)
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::vendored html5-qrcode changed: $actual"
+            exit 1
+          fi
+          test -s static/js/html5-qrcode-LICENSE.txt || {
+            echo "::error::the vendored library's Apache-2.0 license text is missing"
+            exit 1
+          }
+          echo "OK: vendored scanner verified"
 
       - name: Confirm no database file is tracked in git
         run: |

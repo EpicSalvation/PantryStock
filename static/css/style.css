@@ -1046,6 +1046,64 @@ a.dash-tile:hover {
     font-weight: 500;
 }
 
+/* --- Site footer ---
+ * Carries the AGPL source link, which is how a deployment satisfies section
+ * 13 of its own license. Quiet, but present on every page including login.
+ */
+
+.site-footer {
+    max-width: 900px;
+    margin: 2rem auto 1rem;
+    padding: 0 1rem;
+    text-align: center;
+    font-size: 0.8rem;
+    color: #9ca3af;
+}
+
+.site-footer a {
+    color: #6b7280;
+}
+
+/* --- Configuration warnings ---
+ * The banner shows when an insecure default is only being warned about
+ * (ALLOW_INSECURE_DEFAULTS / development mode); the problem blocks are the
+ * 503 page that replaces the app otherwise. See security.py.
+ */
+
+.config-warning {
+    max-width: 900px;
+    margin: 1rem auto 0;
+    padding: 0.75rem 1rem;
+    border-radius: 6px;
+    background: #fef2f2;
+    color: #991b1b;
+    border: 1px solid #fecaca;
+    font-size: 0.9rem;
+}
+
+.config-warning ul {
+    margin: 0.5rem 0 0 1.25rem;
+}
+
+.config-problem {
+    background: white;
+    border-radius: 8px;
+    border-left: 4px solid #dc2626;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+    padding: 1rem 1.25rem;
+    margin-bottom: 1rem;
+}
+
+.config-problem h2 {
+    font-size: 1.1rem;
+    margin-bottom: 0.5rem;
+}
+
+.config-problem code,
+.config-problem p code {
+    word-break: break-word;
+}
+
 /* --- Print styles ---
  * Used by the printable day summary (and anything else worth printing):
  * strip the app chrome so only the report lands on paper.
@@ -1055,6 +1113,8 @@ a.dash-tile:hover {
     .navbar,
     .nav-toggle,
     .flash-messages,
+    .site-footer,
+    .config-warning,
     .no-print,
     .btn {
         display: none !important;

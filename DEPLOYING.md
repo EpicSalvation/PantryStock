@@ -4,19 +4,35 @@ This guide is for someone who wants to run PantryStock for their own food
 pantry on their own hosting. It assumes cheap shared hosting with cPanel, which
 is what most churches have, and it assumes you are not a system administrator.
 
-Work through it in order. The first section is not optional — skipping it
-leaves your pantry's data readable by anyone who finds the site.
+Work through it in order. The first section is not optional, and the app
+enforces it: PantryStock refuses to serve any page until those settings are
+right, and says which ones are wrong.
+
+> ### Already running PantryStock? Read this before you upgrade.
+>
+> This version adds those refusals. If your site is still using the PIN `9999`
+> or `1234`, or has no `SECRET_KEY` set, then **after you upload this update
+> every page will show a 503 "configuration required" page** until you fix it.
+> No data is touched or lost, but the site is down while it says so.
+>
+> Do this in the other order: set `SECRET_KEY` in *Setup Python App →
+> Environment variables*, change the PINs in *Admin → PIN Management*, confirm
+> `1234` and `9999` no longer work, and *then* upload the update. Five minutes
+> on a Tuesday instead of a surprise on a Sunday.
+>
+> If you are already locked out, section 1 has the one-line way back in.
 
 ---
 
 ## 1. Before you deploy: three settings you must change
 
 PantryStock ships with development defaults so that `run-dev.bat` works on a
-laptop with no setup. Three of those defaults are dangerous on a public server.
+laptop with no setup. Three of those defaults are dangerous on a public server,
+and the app will not run on them.
 
 | Setting | Default | Why it matters |
 |---|---|---|
-| `DEFAULT_ADMIN_PIN` | `9999` | Seeded into the database on first run. Admin access includes a one-click download of the entire database. `9999` is one of the first PINs anyone would try. |
+| `DEFAULT_ADMIN_PIN` | `9999` | Seeded into the database on first run. Admin access includes a one-click download of the entire database. `9999` is one of the first PINs anyone would try — and it is printed in this project's own README, so it is public knowledge. |
 | `DEFAULT_VOLUNTEER_PIN` | `1234` | Same, for read/write inventory access. |
 | `SECRET_KEY` | a new random value **every time the app starts** | Signs session cookies. With the default, volunteers get logged out unpredictably — including mid-shift, because shared hosting runs several worker processes that each generate a different key. |
 
@@ -35,14 +51,36 @@ Generate a secret key:
 python -c "import secrets; print(secrets.token_hex(32))"
 ```
 
-> **The PIN defaults only apply on first run.** They seed the `pins` table when
-> the database is created. If you have already started the app once, changing
-> the environment variables does nothing — change the PINs in
-> *Admin → PIN Management* instead, and confirm `1234` and `9999` no longer work.
+### What happens if you skip them
 
-> **A `.env` file will not be read.** Nothing in PantryStock loads one. Despite
-> the mention in `config.py`'s comments, you must set real environment
-> variables through your host's control panel.
+| Situation | What you see |
+|---|---|
+| Fresh install, PINs not set | Every page returns 503: *"No PINs are configured"*. PantryStock refuses to create the published defaults, so no PIN exists yet. Set the two variables, restart, and the first run creates your PINs instead. |
+| `SECRET_KEY` not set | Every page returns 503: *"SECRET_KEY is not set"*. |
+| An existing database still answering to `1234` or `9999` | Every page returns 503: *"A PIN published in this repository is still active"*. |
+
+> **The PIN variables only apply while the `pins` table is empty.** They create
+> the first two PINs; after that, PINs are managed in *Admin → PIN Management*
+> and changing the environment variables does nothing.
+
+### If you are locked out of your own admin page
+
+An existing deployment running on a default PIN has a chicken-and-egg problem:
+the page you need in order to change the PIN is one of the pages being refused.
+The way through is a temporary setting.
+
+1. Add `ALLOW_INSECURE_DEFAULTS=1` to the environment variables and restart.
+   The refusals become a red warning banner on every page.
+2. Sign in and change both PINs in *Admin → PIN Management*.
+3. **Remove `ALLOW_INSECURE_DEFAULTS` and restart again.** While it is set, the
+   app is running in exactly the state the refusal exists to prevent.
+
+Never set `PANTRYSTOCK_DEV=1` on a server. It is the localhost development
+flag, and it switches off the same protections permanently.
+
+> **A `.env` file will not be read.** Nothing in PantryStock loads one — there
+> is no `python-dotenv` dependency and no manual parsing. You must set real
+> environment variables through your host's control panel.
 
 ---
 
@@ -129,13 +167,25 @@ curl -s -o /dev/null -w "%{http_code}\n" "$SITE/.env"
 
 # The app itself must be up and must redirect to login. Expect 302 -> /login.
 curl -s -o /dev/null -w "%{http_code} %{redirect_url}\n" "$SITE/"
+
+# The scanner library must come from your own site, not a CDN. Expect 200.
+curl -s -o /dev/null -w "%{http_code}\n" \
+  "$SITE/static/js/html5-qrcode-2.3.8.min.js"
+
+# Your license obliges you to offer your users the source (see section 7).
+# The footer link is how that happens. Expect it to print a URL.
+curl -s "$SITE/login" | grep -o 'href="[^"]*"[^>]*>Source code' | head -1
 ```
 
 If `$SITE/pantry.db` returns `200`, stop and fix section 2 before going
 further — your data is public.
 
+If every page returns `503`, that is the configuration gate in section 1, not a
+crash. The page itself names what to set.
+
 Then, in a browser, confirm that **`1234` and `9999` are both rejected** at the
-PIN screen.
+PIN screen. (They should be refused before you even get that far — but check,
+because this is the one that matters.)
 
 ---
 
@@ -170,3 +220,30 @@ Stated plainly so you can judge the risk for your own pantry.
   everywhere.
 - **No automated database migrations.** Schema changes are applied by guarded
   statements in `init_db()`. Back up before upgrading.
+- **PIN strength is not checked.** The app refuses the two PINs published in
+  its README, because those are public knowledge. It will not stop you
+  choosing `1111`. At four digits, rate limiting is what defends the PIN
+  screen — pick something that is not a date or a repeated digit.
+
+---
+
+## 7. What the license asks of you
+
+PantryStock is licensed under the **GNU AGPL v3** (see `LICENSE`). Running it
+for your pantry is free and always will be, and for an unmodified copy there is
+nothing for you to do: section 13 of that license asks you to offer your users
+the source code, and the "Source code" link in the page footer already does
+that, pointing at the project's public repository.
+
+**If you change the code** — even a tweak to a template — that link has to
+point at *your* version instead. Put your copy somewhere your volunteers can
+reach it (a GitHub fork is the easy answer; a zip file on the same hosting
+works too) and set:
+
+```
+SOURCE_URL=https://example.org/our-pantrystock-source
+```
+
+Do not remove the footer link. It is the one thing the license asks of you, it
+costs nothing, and it is what guarantees the next pantry can get the code even
+if this project disappears.

@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}Configuration required — Pantry Tracker{% endblock %}
+
+{#
+    Shown with HTTP 503 in place of every page when PantryStock is running on a
+    configuration that would put a pantry's data at risk. See security.py.
+
+    Two rules for anything added here:
+      * No pantry data, and no hint of whether this deployment has any. The
+        page is reachable by anyone, including whoever found the URL.
+      * Say what to change. The reader is a church volunteer who deployed this
+        from a zip file, not a sysadmin reading a stack trace.
+#}
+
+{% block content %}
+<div class="page-header">
+    <h1>PantryStock needs configuring before it can run</h1>
+</div>
+
+<p>
+    The application is installed and working, but it is refusing to serve
+    pages because its current settings would expose the pantry's records.
+    Nothing is broken and no data has been lost — the problems below need
+    fixing on the server, then a restart.
+</p>
+
+{% for problem in problems %}
+<div class="config-problem">
+    <h2>{{ problem.title }}</h2>
+    <p>{{ problem.detail }}</p>
+    <p><strong>To fix:</strong> {{ problem.fix }}</p>
+</div>
+{% endfor %}
+
+<p>
+    Where to set these depends on the host. On cPanel they go in the
+    <em>Setup Python App</em> screen under &ldquo;Environment variables&rdquo;,
+    and the app has to be restarted from the same screen afterwards. Full
+    instructions, including how to check the fix worked, are in
+    <code>DEPLOYING.md</code> in the
+    <a href="{{ source_url }}" rel="noopener">source code</a>.
+</p>
+
+<p>
+    If volunteers are waiting and you need the app up immediately, setting
+    <code>ALLOW_INSECURE_DEFAULTS=1</code> turns these refusals into a warning
+    banner so you can sign in and fix the PINs from the Admin page. Remove it
+    as soon as you have.
+</p>
+{% endblock %}

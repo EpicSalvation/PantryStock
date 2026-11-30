@@ -1,6 +1,19 @@
 """
 Food Pantry Inventory Tracker — main application.
 
+PantryStock — inventory tracking for small food pantries.
+Copyright (C) 2026 The Starving Martian.
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License, version 3, as published by
+the Free Software Foundation. This program is distributed WITHOUT ANY WARRANTY;
+without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the LICENSE file for the full license text.
+
+If you modify PantryStock and run it for other people over a network, section
+13 of that license requires you to offer them your modified source. Point the
+SOURCE_URL setting at it; the footer link does the rest.
+
 This is a Flask app for tracking pantry inventory using smartphone barcode
 scanning. It's designed for a small team of volunteers accessing the app
 from their phones over the internet.
@@ -32,6 +45,7 @@ from flask import (
 
 import config
 import database
+import security
 
 # ---------------------------------------------------------------------------
 # App factory
@@ -108,6 +122,74 @@ def ensure_db():
     if not getattr(app, '_db_initialized', False):
         database.init_db()
         app._db_initialized = True
+
+
+# ---------------------------------------------------------------------------
+# Refuse to serve on a dangerous configuration
+# ---------------------------------------------------------------------------
+#
+# See security.py for what is checked and why. The check is evaluated once per
+# process — it is a startup check, deliberately not a per-request one — but it
+# has to run after ensure_db() because it asks the database which PINs are
+# actually live rather than trusting config.
+
+def _security_problems():
+    """Cached per process. Registered after ensure_db, so the schema exists."""
+    if not hasattr(app, "_security_problems"):
+        app._security_problems = security.configuration_problems()
+        for problem in app._security_problems:
+            # ASCII only: this goes to a shared-hosting error log that may be
+            # read through a cPanel viewer with no idea what encoding it is.
+            app.logger.warning(
+                "insecure configuration: %s - %s",
+                problem["title"], problem["fix"],
+            )
+    return app._security_problems
+
+
+@app.before_request
+def enforce_secure_configuration():
+    """
+    Serve a 503 explaining the problem instead of running the app.
+
+    This returns a page rather than raising, because the person who has to act
+    on it is a volunteer looking at a browser: a 500 or a failed-to-start
+    screen sends them to a log file they may have no way to read. Static files
+    are still served so the page has its stylesheet.
+    """
+    if request.endpoint == "static":
+        return None
+    problems = _security_problems()
+    if problems and not security.enforcement_is_relaxed():
+        return render_template("insecure_config.html", problems=problems), 503
+    return None
+
+
+@app.context_processor
+def inject_release_context():
+    """
+    Values every page needs.
+
+    source_url backs the footer link that satisfies AGPL section 13 — the
+    offer of source to everyone who uses PantryStock over a network — so it is
+    injected globally rather than passed per view, and it must stay available
+    on the login page, which is the only page an anonymous user ever sees.
+
+    security_warnings is non-empty only when ALLOW_INSECURE_DEFAULTS or
+    PANTRYSTOCK_DEV is suppressing the 503 above, so the banner makes a
+    temporary escape hatch impossible to forget about.
+    """
+    warnings = []
+    if security.enforcement_is_relaxed():
+        try:
+            warnings = _security_problems()
+        except Exception:  # pragma: no cover - never break a page over a banner
+            warnings = []
+    return {
+        "source_url": config.SOURCE_URL,
+        "security_warnings": warnings,
+        "dev_mode": config.DEV_MODE,
+    }
 
 
 # ---------------------------------------------------------------------------

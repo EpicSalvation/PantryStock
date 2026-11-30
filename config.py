@@ -1,9 +1,18 @@
 """
 Application configuration.
 
+PantryStock — inventory tracking for small food pantries.
+Copyright (C) 2026 The Starving Martian.
+Licensed under the GNU AGPL v3.0 only. See the LICENSE file.
+
 All settings live here so deployment can override them via environment variables
 without touching code. The defaults are sane for local development; production
-overrides come from the environment or a .env file loaded before the app starts.
+overrides come from the environment. (There is no .env support — see DEPLOYING.md;
+set these in the cPanel "Python App" environment or your systemd unit instead.)
+
+Two settings have no safe default and the app refuses to serve without them:
+SECRET_KEY, and PINs that are not the ones published in this repository. See
+security.py for what is enforced and how to get out of a lockout.
 """
 
 import os
@@ -13,8 +22,15 @@ import secrets
 
 # SECRET_KEY signs session cookies. In production this MUST be a stable,
 # unpredictable value set via the environment variable. If it changes between
-# restarts every volunteer gets logged out. The fallback is only for local dev.
+# restarts every volunteer gets logged out — and on shared hosting, where
+# several Passenger workers each import this module, a generated key differs
+# per worker, so volunteers get logged out unpredictably mid-shift.
 SECRET_KEY = os.environ.get("SECRET_KEY", secrets.token_hex(32))
+
+# Whether the key above was generated rather than supplied. Recorded at import
+# because the generated value is indistinguishable from a real one afterwards.
+# security.py turns this into a refusal to serve outside development.
+SECRET_KEY_IS_GENERATED = "SECRET_KEY" not in os.environ
 
 # --- Database ---
 
@@ -47,9 +63,45 @@ LOCKOUT_DURATION_SECONDS = int(os.environ.get("LOCKOUT_DURATION_SECONDS", "900")
 # --- Default PINs ---
 
 # These are only used on first-run to seed the database. After that, PINs
-# are managed through the admin interface. Change them before first deploy.
+# are managed through the admin interface.
 DEFAULT_VOLUNTEER_PIN = os.environ.get("DEFAULT_VOLUNTEER_PIN", "1234")
 DEFAULT_ADMIN_PIN = os.environ.get("DEFAULT_ADMIN_PIN", "9999")
+
+# The values published in this repository. Because they are published, they are
+# not secrets for anybody: a deployment still answering to the admin PIN below
+# is one guess away from a one-click download of the entire database, PIN hashes
+# included. security.py refuses to serve while either is live, so these literals
+# must stay in sync with the defaults above.
+PUBLISHED_DEFAULT_PINS = {
+    "volunteer": "1234",
+    "admin": "9999",
+}
+
+# --- Startup security enforcement (see security.py) ---
+
+# Development mode: allows a generated SECRET_KEY and the published default
+# PINs, because neither matters on localhost. run-dev.bat sets this. Never set
+# it on a server that is reachable from the internet.
+DEV_MODE = os.environ.get("PANTRYSTOCK_DEV", "0") == "1"
+
+# Escape hatch for an existing deployment that is already running on a default
+# PIN and would otherwise be locked out of the admin page it needs in order to
+# change that PIN. Set it, log in, change the PIN, then remove it. While it is
+# set, every page carries a warning banner.
+ALLOW_INSECURE_DEFAULTS = os.environ.get("ALLOW_INSECURE_DEFAULTS", "0") == "1"
+
+# --- Source code offer (AGPL section 13) ---
+
+# PantryStock is AGPL-3.0-only, so everyone who uses it over a network is
+# entitled to its source. The footer link rendered from this value is how that
+# offer is made, which means an unmodified deployment complies automatically.
+#
+# IF YOU MODIFY PANTRYSTOCK AND RUN IT FOR OTHERS, point this at your own
+# repository or at a download of your modified source. Leaving it pointed at
+# upstream while running changed code does not satisfy section 13.
+SOURCE_URL = os.environ.get(
+    "SOURCE_URL", "https://github.com/EpicSalvation/PantryStock"
+)
 
 # --- Open Food Facts ---
 

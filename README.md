@@ -38,29 +38,36 @@ Run the development server (HTTP, no HTTPS required for localhost):
 
 ```bash
 # macOS / Linux (bash, zsh)
-SESSION_COOKIE_SECURE=0 python app.py
+SESSION_COOKIE_SECURE=0 PANTRYSTOCK_DEV=1 python app.py
 ```
 
 ```powershell
 # Windows (PowerShell)
-$env:SESSION_COOKIE_SECURE=0; python app.py
+$env:SESSION_COOKIE_SECURE=0; $env:PANTRYSTOCK_DEV=1; python app.py
 ```
 
 ```bat
-:: Windows (Command Prompt)
-set SESSION_COOKIE_SECURE=0 && python app.py
+:: Windows (Command Prompt) — or just double-click run-dev.bat
+set SESSION_COOKIE_SECURE=0 && set PANTRYSTOCK_DEV=1 && python app.py
 ```
 
 Open http://localhost:5000. Default PINs:
 - **Volunteer:** `1234`
 - **Admin:** `9999`
 
-> **These defaults are for local development only.** They are seeded into the
-> database on first run. Admin access includes a one-click download of the
-> entire database, so a public deployment still answering to `9999` is fully
-> exposed. Set `DEFAULT_ADMIN_PIN` and `DEFAULT_VOLUNTEER_PIN` *before* the
-> first run on a server, or change them straight away in
-> *Admin → PIN Management*. See [DEPLOYING.md](DEPLOYING.md) section 1.
+> **`PANTRYSTOCK_DEV=1` is what allows those PINs, and it is for localhost
+> only.** Because they are printed here, they are public knowledge, and admin
+> access includes a one-click download of the entire database — so without
+> that flag PantryStock refuses to create them and refuses to serve any page
+> while one of them is live. Instead it returns a 503 naming what to set. The
+> same applies to `SECRET_KEY`: unset outside development is a refusal, not a
+> warning, because a generated key differs per worker process on shared
+> hosting and logs volunteers out mid-shift.
+>
+> On a server, set `DEFAULT_ADMIN_PIN`, `DEFAULT_VOLUNTEER_PIN` and
+> `SECRET_KEY` *before* the first run. See
+> [DEPLOYING.md](DEPLOYING.md) section 1 — including how to recover a
+> deployment that is already running on a default PIN.
 
 ## Running the Tests
 
@@ -74,6 +81,13 @@ would hurt a real pantry: that the app boots, that every route outside an
 explicit public allowlist turns away an anonymous visitor, that a volunteer PIN
 cannot download the database, that the backup is a restorable SQLite file, that
 the CSV export excludes PIN material, and that PIN brute-force lockout fires.
+
+`tests/test_hardening.py` covers the release guarantees that would otherwise
+disappear with one careless template edit: that the AGPL license text is
+present, that every page offers the source (the app's own license obliges each
+operator to), that no page loads JavaScript from a CDN, that the vendored
+scanner library still matches upstream byte for byte, and that the app really
+does refuse to serve on a published default PIN or a generated `SECRET_KEY`.
 
 If you add a route, the auth sweep in `tests/test_smoke.py` will fail until the
 route either authenticates or is deliberately added to `PUBLIC_ENDPOINTS`. That
@@ -164,14 +178,17 @@ the database outside the document root is the only protection.
 
 | Variable | Default | Description |
 |---|---|---|
-| `SECRET_KEY` | random (changes on restart!) | Flask session signing key. **Must be stable in production.** |
+| `SECRET_KEY` | *(none — required)* | Flask session signing key. **The app refuses to serve without it** outside development: a generated key differs per worker and logs volunteers out mid-shift. |
 | `DATABASE_PATH` | `pantry.db` | Path to SQLite database file |
 | `SESSION_LIFETIME_SECONDS` | `28800` (8 hours) | How long a PIN login lasts |
 | `SESSION_COOKIE_SECURE` | `1` | Set to `0` for local HTTP development |
 | `MAX_PIN_ATTEMPTS` | `5` | Failed PINs before lockout |
 | `LOCKOUT_DURATION_SECONDS` | `900` (15 min) | How long an IP is locked out |
-| `DEFAULT_VOLUNTEER_PIN` | `1234` | Initial volunteer PIN (first run only) |
-| `DEFAULT_ADMIN_PIN` | `9999` | Initial admin PIN (first run only) |
+| `DEFAULT_VOLUNTEER_PIN` | `1234` | Initial volunteer PIN (first run only). The default is refused outside development. |
+| `DEFAULT_ADMIN_PIN` | `9999` | Initial admin PIN (first run only). The default is refused outside development. |
+| `PANTRYSTOCK_DEV` | `0` | Localhost development: allows the published default PINs and a generated `SECRET_KEY`. **Never set this on a public server.** |
+| `ALLOW_INSECURE_DEFAULTS` | `0` | Temporary escape hatch for a deployment already running on a default PIN: turns the refusal into a warning banner so you can sign in and change it. Remove it afterwards. |
+| `SOURCE_URL` | this repository | Where the footer's "Source code" link points. **Repoint this at your own source if you modify PantryStock and run it for others** (AGPL section 13). |
 | `OFF_API_TIMEOUT` | `5` | Timeout (seconds) for Open Food Facts API |
 | `OFF_USER_AGENT` | `PantryStock/1.0 (food pantry inventory app)` | User-Agent sent to Open Food Facts (they reject generic UAs with 403) |
 | `LOG_BUFFER_SIZE` | `500` | Recent log lines kept in memory for the admin Logs page |
@@ -185,12 +202,15 @@ the database outside the document root is the only protection.
 app.py          — Flask routes and request handling
 database.py     — All SQL and data access (the only file that changes for Postgres)
 config.py       — Configuration from environment variables
+security.py     — Startup refusals (default PINs, missing SECRET_KEY)
 wsgi.py         — WSGI entry point for Gunicorn / Passenger
 templates/      — Jinja2 HTML templates
 static/css/     — Stylesheet (mobile-first, no framework)
-tests/          — Smoke suite (pytest)
+static/js/      — Vendored html5-qrcode scanner library (no CDN at runtime)
+tests/          — Smoke suite and hardening guards (pytest)
 .htaccess       — Apache hardening for shared hosting
 DEPLOYING.md    — Self-hosting guide and security checklist
+LICENSE         — GNU AGPL v3
 ```
 
 ## SQLite Concurrency Note
@@ -204,10 +224,42 @@ SQLite uses WAL mode for concurrent read access during writes. At pantry scale (
 - Session cookies: `Secure`, `HttpOnly`, `SameSite=Lax`
 - Rate limiting: 5 failed attempts per IP triggers a 15-minute lockout
 - HTTPS is mandatory in production (required by browsers for camera access anyway)
-- A Content Security Policy restricts script/style sources. It is delivered as a `<meta http-equiv>` tag in `templates/base.html`, not an HTTP response header.
+- PantryStock refuses to serve while a PIN published in this README is live, or
+  while `SECRET_KEY` is unset, instead of warning about it in a log file nobody
+  reads. `security.py` explains each refusal and how to clear it.
+- A Content Security Policy restricts script/style sources to this origin — no
+  CDN is whitelisted, because the one JavaScript library is vendored into
+  `static/js/`. It is delivered as a `<meta http-equiv>` tag in
+  `templates/base.html`, not an HTTP response header.
 - `X-Content-Type-Options` and `X-Frame-Options` are set by the bundled `.htaccess`, so they are present on Apache hosting and absent elsewhere.
 
 The gaps in this posture — no CSRF tokens (`SameSite=Lax` is the only layer),
 per-IP rate limiting shared by everyone behind one NAT address, and PIN hashes
 that fall quickly to offline brute force if the database file is ever obtained
 — are described in [DEPLOYING.md § Known gaps](DEPLOYING.md#6-known-gaps).
+
+## License
+
+PantryStock is free software under the
+**GNU Affero General Public License, version 3 only** ([LICENSE](LICENSE)).
+
+In plain terms:
+
+- **Any church may download, deploy, modify and use it, free, forever.** No fee
+  and nothing to sign.
+- **If you modify it and let other people use it over a network, you owe those
+  people your modified source.** That is AGPL section 13, and it is why the
+  footer carries a "Source code" link: an unmodified deployment satisfies the
+  obligation automatically. If you change the code, point `SOURCE_URL` at your
+  own repository or source download.
+- **Nobody can take it private.** A vendor may host PantryStock commercially,
+  but their users are entitled to the source — so a pantry can always get the
+  code and keep running it if that vendor disappears. GPL would not have
+  achieved this, because hosting is not distribution.
+
+Third-party components keep their own licenses: Flask (BSD-3-Clause), requests
+(Apache-2.0), gunicorn (MIT), and the vendored html5-qrcode scanner library
+(Apache-2.0 — see [static/js/README.md](static/js/README.md)). Product data
+comes from Open Food Facts over their API; PantryStock stores the names it
+looks up but never redistributes their database, so the ODbL terms on it are
+not triggered.

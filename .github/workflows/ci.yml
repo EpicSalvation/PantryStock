@@ -1,8 +1,17 @@
 name: CI
 
 on:
+  # Deliberately NOT branches: ["**"]. While a pull request is open, a push to
+  # its branch fires both `push` and `pull_request` for the same commit: two
+  # runs, double the billed minutes, identical signal. Limiting `push` to main
+  # means a branch is covered by `pull_request` once a PR exists, and main is
+  # covered directly after a merge.
+  #
+  # The gap this leaves: a branch with no PR open gets no CI. If you want a
+  # check before opening the PR, run it from the Actions tab via the
+  # workflow_dispatch trigger below, or just open the PR as a draft.
   push:
-    branches: ["**"]
+    branches: ["main"]
   pull_request:
   workflow_dispatch:
 
@@ -21,8 +30,18 @@ jobs:
       fail-fast: false
       matrix:
         # Linux is the real deployment target (cPanel/Passenger shared hosting).
-        # Windows is the development platform. macOS is included because
-        # contributors may be on one and nothing here should be OS-specific.
+        # Windows is the development platform, and is where the failures most
+        # likely to actually bite originate: path separators and CRLF.
+        #
+        # No macOS job, by board decision. PantryStock is pure Python with a
+        # Linux-only deployment target, so a macOS runner verified contributor
+        # convenience rather than a shipping platform -- while costing 10x the
+        # billed minutes of a Linux job on a private repo. It also could not
+        # get a hosted runner: its last two attempts queued ~15 minutes and
+        # then failed with "not acquired by Runner of type hosted".
+        #
+        # If PantryStock ever ships something built per-platform, this comes
+        # back. A macOS contributor's own check is `python -m pytest tests/`.
         os: [ubuntu-latest]
         python-version: ["3.10", "3.11", "3.12", "3.13"]
         include:
@@ -36,8 +55,6 @@ jobs:
           - os: ubuntu-24.04
             python-version: "3.9"
           - os: windows-latest
-            python-version: "3.12"
-          - os: macos-latest
             python-version: "3.12"
 
     steps:

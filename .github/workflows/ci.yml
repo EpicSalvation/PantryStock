@@ -1,0 +1,130 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: tests (${{ matrix.os }}, py${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Linux is the real deployment target (cPanel/Passenger shared hosting).
+        # Windows is the development platform. macOS is included because
+        # contributors may be on one and nothing here should be OS-specific.
+        os: [ubuntu-latest]
+        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13"]
+        include:
+          - os: windows-latest
+            python-version: "3.12"
+          - os: macos-latest
+            python-version: "3.12"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Run smoke suite
+        run: python -m pytest tests/ -v
+
+      - name: Verify the app imports and registers its routes
+        # Catches an import-time break (a missing dependency, a syntax error in
+        # a rarely-touched module) even if a test somehow stubs it out. Uses a
+        # temp DATABASE_PATH so no stray pantry.db is created in the checkout.
+        shell: bash
+        env:
+          DATABASE_PATH: ${{ runner.temp }}/ci-import-check.db
+        run: |
+          python -c "
+          import wsgi
+          rules = list(wsgi.application.url_map.iter_rules())
+          assert len(rules) > 40, f'expected the full route table, got {len(rules)}'
+          print(f'OK: {len(rules)} routes registered')
+          "
+
+      - name: Check the working tree is clean after tests
+        # The suite must never write into the repo — a pantry.db committed by
+        # accident would leak a real deployment's data.
+        shell: bash
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "::error::tests left files behind in the working tree:"
+            git status --porcelain
+            exit 1
+          fi
+          echo "OK: working tree clean"
+
+  lint:
+    name: syntax and hygiene checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Byte-compile every module
+        run: python -m compileall -q app.py config.py database.py wsgi.py tests/
+
+      - name: Confirm a LICENSE file is present
+        # PantryStock is meant to be forked and self-hosted by other churches.
+        # Shipping without a license leaves every one of them without
+        # permission to use it. This gate fails the build if it goes missing.
+        run: |
+          if [ ! -f LICENSE ]; then
+            echo "::error::LICENSE file is missing"
+            exit 1
+          fi
+          echo "OK: $(head -n 1 LICENSE)"
+
+      - name: Confirm no database file is tracked in git
+        run: |
+          tracked=$(git ls-files '*.db' '*.db-wal' '*.db-shm' '*.sqlite' '*.sqlite3')
+          if [ -n "$tracked" ]; then
+            echo "::error::database files are tracked in git:"
+            echo "$tracked"
+            exit 1
+          fi
+          echo "OK: no database files tracked"
+
+      - name: Confirm the shipped .htaccess still denies the database
+        # The seatbelt for self-hosters who unzip the app into public_html.
+        # Losing these lines silently re-opens a plain-HTTP database download.
+        run: |
+          for token in db-wal db-shm sqlite3; do
+            grep -q "$token" .htaccess || {
+              echo "::error::.htaccess no longer matches $token database files"
+              exit 1
+            }
+          done
+          grep -q 'Require all denied' .htaccess || {
+            echo "::error::.htaccess has no Apache 2.4 deny directive"
+            exit 1
+          }
+          grep -q 'Deny from all' .htaccess || {
+            echo "::error::.htaccess has no Apache 2.2 deny directive"
+            exit 1
+          }
+          echo "OK: .htaccess protections present"

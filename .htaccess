@@ -1,0 +1,103 @@
+# PantryStock — Apache hardening for shared hosting.
+#
+# WHY THIS FILE EXISTS
+#
+# PantryStock keeps everything in one SQLite file (pantry.db by default), and
+# that file contains the salted hashes of every PIN plus years of inventory and
+# grant-reporting data. If the application directory happens to sit inside a
+# web-served tree — which is exactly what happens when someone unzips this into
+# public_html on cheap shared hosting — then https://your-site/pantry.db is a
+# plain file download and no amount of PIN checking in the application matters.
+#
+# The right fix is to keep the app directory OUT of the document root and point
+# DATABASE_PATH somewhere unreachable by the web server. See DEPLOYING.md. This
+# file is the seatbelt for everyone who does not do that.
+#
+# SCOPE AND LIMITS
+#
+#   * Apache only (that includes virtually all cPanel hosting). If you run
+#     nginx, LiteSpeed in non-compatible mode, or Caddy, this file does nothing
+#     and you MUST place the database outside the document root yourself.
+#   * Deny rules only. There are no RewriteRules here, so this cannot conflict
+#     with the rules Passenger or cPanel generate for the Python app itself.
+#   * Both Apache 2.2 and 2.4 syntax are included so it works on older hosts.
+
+# --- The database and its SQLite sidecar files -----------------------------
+
+<FilesMatch "\.(db|db-wal|db-shm|db-journal|sqlite|sqlite3)$">
+    <IfModule mod_authz_core.c>
+        # Apache 2.4
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        # Apache 2.2
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>
+
+# --- Source code and configuration -----------------------------------------
+#
+# Serving these as text is not as bad as leaking the database, but config.py
+# reveals defaults and wsgi.py reveals layout. Denying them costs nothing:
+# Passenger executes the app through WSGI and never fetches these over HTTP.
+
+<FilesMatch "\.(py|pyc|pyo|cfg|ini|log|bak|swp|sql)$">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>
+
+# --- Dotfiles, including .env and anything under .git ----------------------
+
+<FilesMatch "^\.">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>
+
+# --- Requirements files and this file itself -------------------------------
+
+<FilesMatch "^(requirements.*\.txt|\.htaccess)$">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>
+
+# --- Never serve a directory listing ---------------------------------------
+#
+# Without this, a misconfigured host can show the whole application directory,
+# which hands an attacker the database filename even if the download is denied.
+
+<IfModule mod_autoindex.c>
+    Options -Indexes
+</IfModule>
+
+# --- Response headers the application cannot set itself --------------------
+#
+# PantryStock delivers its Content-Security-Policy as a <meta http-equiv> tag
+# in templates/base.html. Two protections cannot be expressed that way and are
+# set here instead. If mod_headers is unavailable these are simply skipped.
+
+<IfModule mod_headers.c>
+    # Stop browsers from guessing a content type, which is what turns an
+    # uploaded or exported file into a script execution.
+    Header always set X-Content-Type-Options "nosniff"
+    # PantryStock has no reason to be framed. This blocks clickjacking of the
+    # admin actions behind a volunteer's authenticated session.
+    Header always set X-Frame-Options "SAMEORIGIN"
+    # Do not leak pantry URLs (which can contain record ids) to third parties.
+    Header always set Referrer-Policy "same-origin"
+</IfModule>

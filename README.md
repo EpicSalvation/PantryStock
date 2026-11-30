@@ -55,7 +55,29 @@ Open http://localhost:5000. Default PINs:
 - **Volunteer:** `1234`
 - **Admin:** `9999`
 
-**Change these immediately** via the Admin > PIN Management page.
+> **These defaults are for local development only.** They are seeded into the
+> database on first run. Admin access includes a one-click download of the
+> entire database, so a public deployment still answering to `9999` is fully
+> exposed. Set `DEFAULT_ADMIN_PIN` and `DEFAULT_VOLUNTEER_PIN` *before* the
+> first run on a server, or change them straight away in
+> *Admin → PIN Management*. See [DEPLOYING.md](DEPLOYING.md) section 1.
+
+## Running the Tests
+
+```bash
+pip install -r requirements.txt -r requirements-dev.txt
+python -m pytest tests/
+```
+
+The suite is a smoke suite, not feature coverage. It checks the things that
+would hurt a real pantry: that the app boots, that every route outside an
+explicit public allowlist turns away an anonymous visitor, that a volunteer PIN
+cannot download the database, that the backup is a restorable SQLite file, that
+the CSV export excludes PIN material, and that PIN brute-force lockout fires.
+
+If you add a route, the auth sweep in `tests/test_smoke.py` will fail until the
+route either authenticates or is deliberately added to `PUBLIC_ENDPOINTS`. That
+is intentional.
 
 ## Recording a Pantry Day
 
@@ -111,30 +133,32 @@ Categories are **defined in the app**, not hard-coded:
 
 ## Deployment
 
-### Option A: VPS with Gunicorn (recommended)
+**→ Read [DEPLOYING.md](DEPLOYING.md) before deploying to a public server.**
+
+It covers the three settings you must change first, where to put the database
+so it is not downloadable over HTTP, step-by-step cPanel and VPS instructions,
+`curl` commands to verify your own deployment is not leaking data, and an
+honest list of the app's known security gaps.
+
+The short version:
 
 ```bash
+# VPS with Gunicorn
 pip install -r requirements.txt
-gunicorn wsgi:application --bind 0.0.0.0:8000 --workers 2
+export SECRET_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+export DEFAULT_VOLUNTEER_PIN="your-pin" DEFAULT_ADMIN_PIN="your-admin-pin"
+export DATABASE_PATH=/var/lib/pantrystock/pantry.db   # outside the web root
+gunicorn wsgi:application --bind 127.0.0.1:8000 --workers 2
 ```
 
-Put nginx or Caddy in front for TLS termination. Set environment variables:
+On cPanel shared hosting, use *Setup Python App* with `wsgi.py` as the startup
+file — it keeps the application directory outside `public_html`, which is what
+makes the default `DATABASE_PATH` safe. The app exposes a standard WSGI
+`application` callable that both Gunicorn and Passenger expect.
 
-```bash
-export SECRET_KEY="your-random-secret-key-here"
-export DEFAULT_VOLUNTEER_PIN="your-pin"
-export DEFAULT_ADMIN_PIN="your-admin-pin"
-```
-
-### Option B: cPanel Shared Hosting (Passenger)
-
-1. Use cPanel's "Setup Python App" to create a Python application
-2. Set the startup file to `wsgi.py`
-3. Install dependencies via the cPanel Python app interface
-4. Set `SECRET_KEY` in the environment variables section
-5. Enable "Let's Encrypt" SSL in cPanel for HTTPS
-
-The app exposes a standard WSGI `application` callable in `wsgi.py` that both Gunicorn and Passenger expect.
+A bundled `.htaccess` denies `.db` files, source files, and dotfiles as a
+seatbelt for Apache hosts. It does nothing on nginx or Caddy — there, keeping
+the database outside the document root is the only protection.
 
 ### Environment Variables
 
@@ -164,6 +188,9 @@ config.py       — Configuration from environment variables
 wsgi.py         — WSGI entry point for Gunicorn / Passenger
 templates/      — Jinja2 HTML templates
 static/css/     — Stylesheet (mobile-first, no framework)
+tests/          — Smoke suite (pytest)
+.htaccess       — Apache hardening for shared hosting
+DEPLOYING.md    — Self-hosting guide and security checklist
 ```
 
 ## SQLite Concurrency Note
@@ -172,8 +199,15 @@ SQLite uses WAL mode for concurrent read access during writes. At pantry scale (
 
 ## Security
 
+- Every route except the PIN entry and logout pages requires an authenticated session; admin routes additionally require an admin-role PIN. Enforced by decorators and verified by a sweep over the whole route table in the test suite.
 - PINs are hashed with SHA-256 + per-PIN salt (brute-force protection comes from rate limiting, not hash cost)
 - Session cookies: `Secure`, `HttpOnly`, `SameSite=Lax`
 - Rate limiting: 5 failed attempts per IP triggers a 15-minute lockout
 - HTTPS is mandatory in production (required by browsers for camera access anyway)
-- Content Security Policy header restricts script/style sources
+- A Content Security Policy restricts script/style sources. It is delivered as a `<meta http-equiv>` tag in `templates/base.html`, not an HTTP response header.
+- `X-Content-Type-Options` and `X-Frame-Options` are set by the bundled `.htaccess`, so they are present on Apache hosting and absent elsewhere.
+
+The gaps in this posture — no CSRF tokens (`SameSite=Lax` is the only layer),
+per-IP rate limiting shared by everyone behind one NAT address, and PIN hashes
+that fall quickly to offline brute force if the database file is ever obtained
+— are described in [DEPLOYING.md § Known gaps](DEPLOYING.md#6-known-gaps).

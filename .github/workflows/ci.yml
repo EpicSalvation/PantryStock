@@ -24,18 +24,27 @@ jobs:
         # Windows is the development platform. macOS is included because
         # contributors may be on one and nothing here should be OS-specific.
         os: [ubuntu-latest]
-        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13"]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
         include:
+          # DEPLOYING.md promises self-hosters "Python 3.9 or newer", and 3.9 is
+          # still what a lot of cPanel shared hosting offers, so it has to stay
+          # tested. But ubuntu-latest is now Ubuntu 26.04 and actions/python-versions
+          # publishes no 3.9 build for it (newest is 24.04), so setup-python fails
+          # outright there. Pin this one job to the newest image that still has 3.9.
+          # If this ever needs moving again, the floor in DEPLOYING.md is the thing
+          # to reconsider -- do not just delete the job.
+          - os: ubuntu-24.04
+            python-version: "3.9"
           - os: windows-latest
             python-version: "3.12"
           - os: macos-latest
             python-version: "3.12"
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
@@ -79,9 +88,9 @@ jobs:
     name: syntax and hygiene checks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
